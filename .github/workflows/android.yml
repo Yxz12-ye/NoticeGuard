@@ -1,0 +1,75 @@
+name: Android
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew testDebugUnitTest lintDebug assembleDebugAndroidTest assembleRelease
+      - name: Check packaged permissions and release version
+        shell: bash
+        run: |
+          cd app/build/outputs/apk/release
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions app-release-unsigned.apk | tee permissions.txt
+          if grep -Eq 'android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|QUERY_ALL_PACKAGES|USE_BIOMETRIC|USE_FINGERPRINT)' permissions.txt; then exit 1; fi
+          code=$(jq -r '.elements[0].versionCode' output-metadata.json)
+          [[ "$code" =~ ^[0-9]{8}$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "v$(jq -r '.elements[0].versionName' output-metadata.json)" = "$GITHUB_REF_NAME"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-apk
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          retention-days: 1
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-apk
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'build-tools;36.0.0'
+      - name: Sign verified APK and compute checksums
+        env:
+          KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/release.jks"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "${KEYSTORE:?}" | base64 --decode > "$key"
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          apk="NoticeGuard-${GITHUB_REF_NAME}.apk"
+          "$signer" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" app-release-unsigned.apk
+          "$signer" verify --verbose "$apk"
+          sha256sum "$apk" > SHA256SUMS.txt
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "NoticeGuard-${GITHUB_REF_NAME}.apk" SHA256SUMS.txt --verify-tag --title "未读守卫 $GITHUB_REF_NAME" --notes-file .github/RELEASE_NOTES.md
