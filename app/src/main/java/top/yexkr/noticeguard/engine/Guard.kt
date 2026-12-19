@@ -39,13 +39,16 @@ class Guard : Application() {
         work.trySend { action() }.getOrThrow()
     }
 
-    fun toggleApp(pkg: String, label: String) = submit {
-        // Read the latest row on the single writer so rapid toggles never overwrite overrides.
-        val current = dao.app(pkg) ?: MonitoredApp(pkg, label)
-        dao.save(current.copy(label = label, enabled = !current.enabled,
-            enabledAt = if (current.enabled) null else System.currentTimeMillis()))
+    fun updateApp(app: MonitoredApp, change: MonitoredApp.() -> MonitoredApp) = submit {
+        // A delayed settings result must never undo a more recent switch or override.
+        val current = dao.app(app.pkg) ?: MonitoredApp(app.pkg, app.label)
+        dao.save(current.copy(label = app.label).change())
         settings.step(5, Step.DONE)
         reconcile()
+    }
+
+    fun setAppEnabled(app: MonitoredApp, active: Boolean) = updateApp(app) {
+        copy(enabled = active, enabledAt = if (active) enabledAt ?: System.currentTimeMillis() else null)
     }
 
     suspend fun posted(n: Incoming, reconnect: Boolean = false) {

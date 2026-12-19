@@ -26,11 +26,6 @@ import top.yexkr.noticeguard.ui.design.*
 import java.text.DateFormat
 import java.util.Date
 
-private fun Guard.save(app: MonitoredApp) = submit {
-    dao.save(app)
-    settings.step(5, Step.DONE)
-    reconcile()
-}
 private fun <T> Guard.set(key: Preferences.Key<T>, value: T) = submit {
     settings.put(key, value)
     settings.step(5, Step.DONE)
@@ -78,7 +73,7 @@ private fun policyText(p: Policy?) = when (p) {
         NgExpand(o.quiet) {
             NgRow("从 ${time(o.start)} 开始") { pick(o.start, Settings.start) }
             NgRow("到 ${time(o.end)} 结束") { pick(o.end, Settings.end) }
-            NgSwitch("允许关键联系人穿透", o.passImportant) { g.set(Settings.pass, it) }
+            NgSwitch("允许关键联系人穿透", o.passImportant, "免打扰时段内仍按原间隔提醒，不影响系统勿扰") { g.set(Settings.pass, it) }
         }
         NgChoice("识别不到发送人时", o.policy, Policy.entries, ::policyText) { g.set(Settings.policy, it.name) }
         if (p[Settings.policy] == null) NgSwitch("首次识别失败时提示", p[Settings.hint] != false) { g.set(Settings.hint, it) }
@@ -106,7 +101,7 @@ private fun policyText(p: Policy?) = when (p) {
             }
         }
         item { NgCard {
-            NgRow("应用白名单", "从已安装应用中选择，单独设置提醒") { open("apps") }
+            NgRow("应用白名单", "用开关启用守护，点按应用设置提醒") { open("apps") }
             NgRow("联系人与规则", "别名、关键词、忽略列表") { open("rules") }
         } }
         item { GlobalSettings(g, access.prefs) }
@@ -146,17 +141,17 @@ private fun policyText(p: Policy?) = when (p) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             val uri = result.data?.let { IntentCompat.getParcelableExtra(it, RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java) }
-            g.save(app.copy(sound = uri?.toString()))
+            g.updateApp(app) { copy(sound = uri?.toString()) }
         }
     }
-    NgChoice("间隔", app.minutes, listOf(null) + intervals, { if (it == null) "跟随全局" else "$it 分钟" }) { g.save(app.copy(minutes = it)) }
-    NgChoice("提醒行为", app.delivery, listOf(null) + Delivery.entries, ::deliveryText) { g.save(app.copy(delivery = it)) }
+    NgChoice("提醒间隔", app.minutes, listOf(null) + intervals, { if (it == null) "跟随全局" else "$it 分钟" }) { g.updateApp(app) { copy(minutes = it) } }
+    NgChoice("提醒行为", app.delivery, listOf(null) + Delivery.entries, ::deliveryText) { g.updateApp(app) { copy(delivery = it) } }
     NgExpand(app.delivery != Delivery.SUMMARY) {
-        NgChoice("提醒效果", app.mode, listOf(null) + Mode.entries, ::modeText) { g.save(app.copy(mode = it)) }
+        NgChoice("提醒效果", app.mode, listOf(null) + Mode.entries, ::modeText) { g.updateApp(app) { copy(mode = it) } }
     }
-    NgSwitch("穿透免打扰", app.bypass) { g.save(app.copy(bypass = it)) }
-    NgChoice("识别不到发送人时", app.policy, listOf(null) + Policy.entries, ::policyText) { g.save(app.copy(policy = it)) }
-    NgChoice("振动模式", app.vibration, listOf(0, 1, 2), { listOf("默认", "短振两次", "长振")[it] }) { g.save(app.copy(vibration = it)) }
+    NgSwitch("穿透免打扰", app.bypass) { g.updateApp(app) { copy(bypass = it) } }
+    NgChoice("识别不到发送人时", app.policy, listOf(null) + Policy.entries, ::policyText) { g.updateApp(app) { copy(policy = it) } }
+    NgChoice("振动模式", app.vibration, listOf(0, 1, 2), { listOf("默认", "短振两次", "长振")[it] }) { g.updateApp(app) { copy(vibration = it) } }
     NgRow("通知铃声", if (app.sound == null) "系统默认" else "自定义") {
         runCatching {
             picker.launch(Intent(RingtoneManager.ACTION_RINGTONE_PICKER)
@@ -165,7 +160,7 @@ private fun policyText(p: Policy?) = when (p) {
                 .putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, app.sound?.let(Uri::parse)))
         }.onFailure { Toast.makeText(g, "系统未提供铃声选择器", Toast.LENGTH_SHORT).show() }
     }
-    if (app.sound != null) NgLink("恢复默认铃声") { g.save(app.copy(sound = null)) }
+    if (app.sound != null) NgLink("恢复默认铃声") { g.updateApp(app) { copy(sound = null) } }
 }
 
 @Composable fun Rules(g: Guard, apps: List<MonitoredApp>, back: () -> Unit) {
@@ -176,17 +171,27 @@ private fun policyText(p: Policy?) = when (p) {
     var extra by rememberSaveable { mutableStateOf("") }
     var pkg by rememberSaveable { mutableStateOf<String?>(null) }
     var important by rememberSaveable { mutableStateOf(false) }
+    val enabled = remember(apps) { apps.filter { it.enabled }.map { it.pkg } }
+    val names = remember(apps) {
+        val counts = apps.groupingBy { it.label }.eachCount()
+        apps.associate { it.pkg to if (counts[it.label] == 1) it.label else "${it.label}（${it.pkg}）" }
+    }
+    fun scopeLabel(key: String?) = if (key == null) "所有已启用应用" else names[key] ?: key
+    val available = pkg == null || pkg in enabled
     NgPage("联系人与规则", back) {
         item { NgCard {
             NgChoice("新增规则", kind, Kind.entries.take(3), { labels[it.ordinal] }) { kind = it; extra = "" }
-            NgChoice("适用范围", pkg, listOf(null) + apps.map { it.pkg }, { it ?: "所有应用" }) { pkg = it }
+            NgChoice("适用范围", pkg, listOf(null) + enabled, ::scopeLabel) { pkg = it }
+            if (!available) NgRow("该应用未启用，请重新选择适用范围")
+            else if (enabled.isEmpty()) NgRow("在「应用白名单」启用应用后，可为单个应用添加规则")
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 NgField(if (kind == Kind.CONTACT) "发送人原名" else "关键词（普通文本）", pattern) { pattern = it }
                 NgField(if (kind == Kind.CONTACT) "显示别名（可选）" else "限发送人原名（可选）", extra) { extra = it }
             }
-            if (kind == Kind.CONTACT) NgSwitch("关键联系人", important) { important = it }
+            if (kind == Kind.CONTACT) NgSwitch("关键联系人", important,
+                "在「提醒偏好」开启「允许关键联系人穿透」后，此人的消息在免打扰时段也会提醒。") { important = it }
             else NgRow("排除优先，仅影响新通知", "有包含规则时，范围内至少命中一个包含词才会提醒。其余只存档。")
-            NgButton("添加规则", Modifier.fillMaxWidth().padding(16.dp), pattern.isNotBlank()) {
+            NgButton("添加规则", Modifier.fillMaxWidth().padding(16.dp), pattern.isNotBlank() && available) {
                 val contact = kind == Kind.CONTACT
                 val value = extra.trim().ifEmpty { null }
                 val rule = Rule(kind = kind, pattern = pattern.trim(), pkg = pkg,
@@ -196,8 +201,8 @@ private fun policyText(p: Policy?) = when (p) {
             }
         } }
         items(rules, key = { it.id }) { rule -> NgCard {
-            NgRow("${labels[rule.kind.ordinal]} · ${rule.pattern}", listOfNotNull(rule.pkg ?: "所有应用", rule.display,
-                rule.contact, if (rule.important) "关键" else null).joinToString(" · "))
+            NgRow("${labels[rule.kind.ordinal]} · ${rule.pattern}", listOfNotNull(scopeLabel(rule.pkg), rule.display,
+                rule.contact, if (rule.important) "关键联系人" else null).joinToString(" · "))
             NgLink("删除规则") { g.submit { dao.delete(rule) } }
         } }
     }

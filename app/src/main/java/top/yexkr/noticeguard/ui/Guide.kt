@@ -164,7 +164,7 @@ class Access(val context: Context, val prefs: Preferences, apps: List<MonitoredA
             5 -> {
                 item {
                     val count = apps.count { it.enabled }
-                    NgCard { NgRow("选择要守护的应用", if (count == 0) "从已安装应用中选择，未勾选的应用不会存档" else "已选 $count 个应用", pickApps) }
+                    NgCard { NgRow("选择要守护的应用", if (count == 0) "打开应用右侧的开关，未启用的应用不会存档" else "已启用 $count 个应用", pickApps) }
                 }
                 item { GlobalSettings(g, access.prefs) }
             }

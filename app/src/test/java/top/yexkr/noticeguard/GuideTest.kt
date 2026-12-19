@@ -5,6 +5,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PermissionInfo
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.rules.ExternalResource
@@ -16,7 +17,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowBuild
 import top.yexkr.noticeguard.data.APP_LIST_PERMISSION
+import top.yexkr.noticeguard.data.MonitoredApp
 import top.yexkr.noticeguard.data.Settings
+import top.yexkr.noticeguard.engine.Incoming
 import top.yexkr.noticeguard.engine.Step
 import top.yexkr.noticeguard.engine.guard
 
@@ -120,19 +123,74 @@ class GuideTest {
         onNodeWithText("去设置").assertDoesNotExist()
         onNode(hasSetTextAction()).performTextReplacement("聊天")
         onNodeWithText("其他应用").assertDoesNotExist()
-        onNodeWithText("聊天助手").performScrollTo().assertIsOff().performClick()
-        waitUntil(10000) { onAllNodesWithText("已选 1").fetchSemanticsNodes().isNotEmpty() }
-        onNodeWithText("已选 1").performClick()
-        onNodeWithText("聊天助手").assertIsOn()
-        onNodeWithText("独立设置").assertHasClickAction()
+        onNodeWithText("聊天助手").performScrollTo().performClick()
+        onNodeWithText("未启用，设置将在启用后生效").assertExists()
+        onNodeWithText("穿透免打扰").performScrollTo().performClick()
+        waitUntil(10000) { runBlocking { g.dao.app(pkg)?.bypass == true } }
+        runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
+        onNodeWithText("其他应用").assertDoesNotExist()
+        onNodeWithContentDescription("启用聊天助手守护").assertIsOff().performClick()
+        waitUntil(10000) { onAllNodesWithText("已启用 1").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("已启用 1").performClick()
+        onNodeWithContentDescription("启用聊天助手守护").assertIsOn()
+        onNodeWithText("聊天助手").performClick()
+        onNodeWithText("已启用").assertExists()
+        onNodeWithText("‹ 返回").performClick()
         onNode(hasSetTextAction()).performTextReplacement("EXAMPLE.CHAT")
         onNodeWithText("聊天助手").assertExists()
+        onNodeWithContentDescription("启用聊天助手守护").performClick()
+        waitUntil(10000) { onAllNodesWithText("还没有启用应用").fetchSemanticsNodes().isNotEmpty() }
+        runBlocking {
+            val stopped = checkNotNull(g.dao.app(pkg))
+            check(!stopped.enabled && stopped.enabledAt == null && stopped.bypass)
+        }
+        onNodeWithText("已安装").performClick()
+        onNodeWithContentDescription("启用聊天助手守护").assertIsOff().performClick()
+        waitUntil(10000) { onAllNodesWithText("已启用 1").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithText("完成").performClick()
-        onNodeWithText("已选 1 个应用").assertExists()
+        onNodeWithText("已启用 1 个应用").assertExists()
         runBlocking {
             check(g.dao.app(pkg)?.enabledAt != null)
+            check(g.dao.app(pkg)?.bypass == true)
             check(g.dao.app("example.other") == null)
         }
+    }
+
+    @Test fun ruleScopeOnlyOffersEnabledAppsByName(): Unit = with(ui) {
+        val g = activity.guard
+        runBlocking {
+            g.dao.save(MonitoredApp("example.chat", "聊天助手", true))
+            g.dao.save(MonitoredApp("example.other", "其他应用"))
+        }
+        waitUntil(10000) { onAllNodesWithText("跳过").fetchSemanticsNodes().isNotEmpty() }
+        repeat(7) { onNodeWithText("跳过").performClick() }
+        onNodeWithText("设置").performClick()
+        onNodeWithText("联系人与规则").performScrollTo().performClick()
+        onNodeWithText("适用范围").performClick()
+        onNodeWithText("其他应用").assertDoesNotExist()
+        onNodeWithText("example.other").assertDoesNotExist()
+        onNodeWithText("聊天助手").performClick()
+        onAllNodes(hasSetTextAction())[0].performTextInput("小周")
+        onNodeWithText("添加规则").performScrollTo().performClick()
+        waitUntil(10000) { runBlocking { g.dao.rules().first().singleOrNull()?.pkg == "example.chat" } }
+    }
+
+    @Test fun confirmReadAllHasEqualActionsAndCancelKeepsMessages(): Unit = with(ui) {
+        val g = activity.guard
+        runBlocking {
+            g.dao.save(MonitoredApp("example.chat", "聊天助手", true))
+            g.posted(Incoming("example.chat", "聊天助手", "message", System.currentTimeMillis(), "小周", "你好", person = "小周"))
+        }
+        waitUntil(10000) { onAllNodesWithText("跳过").fetchSemanticsNodes().isNotEmpty() }
+        repeat(7) { onNodeWithText("跳过").performClick() }
+        onNodeWithText("全部已读").performClick()
+        val left = onNodeWithText("取消").fetchSemanticsNode().boundsInRoot
+        val right = onNodeWithText("确定").fetchSemanticsNode().boundsInRoot
+        check(left.right < right.left && left.top == right.top && kotlin.math.abs(left.width - right.width) <= 1f)
+        onNodeWithText("取消").performClick()
+        onNodeWithText("全部已读").performClick()
+        onNodeWithText("确定").performClick()
+        waitUntil(10000) { onAllNodesWithText("暂无待确认消息").fetchSemanticsNodes().isNotEmpty() }
     }
 
     @Test fun vendorPermissionIsRequestedOnlyInPicker(): Unit = with(ui) {

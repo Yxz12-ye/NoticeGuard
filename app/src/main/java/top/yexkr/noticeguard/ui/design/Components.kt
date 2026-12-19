@@ -113,9 +113,9 @@ fun NgList(modifier: Modifier, state: LazyListState, content: LazyListScope.() -
 
 @Composable fun NgConfirm(title: String, dismiss: () -> Unit, confirm: () -> Unit) {
     WindowDialog(show = true, title = title, onDismissRequest = dismiss) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            NgLink("取消", dismiss)
-            NgButton("确定", click = confirm)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TextButton("取消", dismiss, Modifier.weight(1f))
+            NgButton("确定", Modifier.weight(1f), click = confirm)
         }
     }
 }

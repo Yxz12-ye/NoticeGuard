@@ -2,35 +2,70 @@ package top.yexkr.noticeguard.ui
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Switch
 import top.yexkr.noticeguard.data.*
 import top.yexkr.noticeguard.engine.Guard
 import top.yexkr.noticeguard.ui.design.*
 
 @Composable
 fun AppList(g: Guard, saved: List<MonitoredApp>, access: Access, revision: Int, back: () -> Unit) {
+    var detail by rememberSaveable { mutableStateOf<String?>(null) }
+    val catalog by produceState<AppCatalog?>(null, revision) {
+        value = withContext(Dispatchers.IO) { g.readAppCatalog() }
+    }
+    val picker = rememberSaveableStateHolder()
+    BackHandler(detail != null) { detail = null }
+    NgSlide(detail, { _, next -> next != null }) { pkg ->
+        if (pkg == null) picker.SaveableStateProvider("picker") {
+            AppPicker(g, saved, catalog, access, back) { detail = it }
+        } else {
+            val current = saved.find { it.pkg == pkg }
+            val label = catalog?.byPackage?.get(pkg)?.label ?: current?.label ?: pkg
+            val app = current?.copy(label = label) ?: MonitoredApp(pkg, label)
+            NgPage("独立设置", { detail = null }) {
+                item { NgCard {
+                    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        AppIcon(g, pkg, label)
+                        Column(Modifier.weight(1f)) {
+                            NgText(label, strong = true)
+                            NgText(if (app.enabled) "已启用" else "未启用，设置将在启用后生效", muted = true)
+                        }
+                    }
+                } }
+                item { NgCard { AppOverrides(g, app) } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppPicker(g: Guard, saved: List<MonitoredApp>, catalog: AppCatalog?, access: Access,
+                      back: () -> Unit, open: (String) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var selectedOnly by rememberSaveable { mutableStateOf(false) }
     var denied by rememberSaveable { mutableStateOf(false) }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         denied = !granted
         access.refresh()
-    }
-    val catalog by produceState<AppCatalog?>(null, revision) {
-        value = withContext(Dispatchers.IO) { g.readAppCatalog() }
     }
     val installedList = rememberLazyListState()
     val selectedList = rememberLazyListState()
@@ -42,7 +77,7 @@ fun AppList(g: Guard, saved: List<MonitoredApp>, access: Access, revision: Int, 
                 installedList.requestScrollToItem(0)
                 selectedList.requestScrollToItem(0)
             }
-            NgTabs(listOf("已安装", "已选 $count"), if (selectedOnly) 1 else 0) { selectedOnly = it == 1 }
+            NgTabs(listOf("已安装", "已启用 $count"), if (selectedOnly) 1 else 0) { selectedOnly = it == 1 }
         }
     }) { modifier ->
         NgSlide(selectedOnly, { _, next -> next }, modifier) { selected ->
@@ -59,13 +94,13 @@ fun AppList(g: Guard, saved: List<MonitoredApp>, access: Access, revision: Int, 
                 if (choices.isEmpty() && (selected || data.apps.isNotEmpty())) item {
                     NgCard {
                         when {
-                            selected && count == 0 -> NgRow("还没有选择应用", "前往已安装列表勾选应用") { selectedOnly = false }
-                            selected -> NgRow("已选应用中没有匹配项", "在已安装应用中搜索") { selectedOnly = false }
+                            selected && count == 0 -> NgRow("还没有启用应用", "前往「已安装」打开应用右侧的开关") { selectedOnly = false }
+                            selected -> NgRow("已启用的应用中没有匹配项", "在已安装应用中搜索") { selectedOnly = false }
                             else -> NgRow("没有匹配的应用", "换个名称或包名试试")
                         }
                     }
                 }
-                items(choices, key = { it.pkg }) { app -> AppChoice(g, app, app.pkg in data.byPackage) }
+                items(choices, key = { it.pkg }) { app -> AppChoice(g, app, app.pkg in data.byPackage) { open(app.pkg) } }
             }
         }
     }
@@ -88,16 +123,12 @@ private fun ListPermission(data: AppCatalog, denied: Boolean, access: Access, re
 }
 
 @Composable
-private fun AppChoice(g: Guard, app: MonitoredApp, visible: Boolean) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+private fun AppChoice(g: Guard, app: MonitoredApp, visible: Boolean, open: () -> Unit) {
     NgCard {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).toggleable(app.enabled, role = Role.Checkbox) {
-                expanded = false
-                g.toggleApp(app.pkg, app.label)
-            }.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+            Row(Modifier.weight(1f).clickable(role = Role.Button, onClickLabel = "打开独立设置", onClick = open)
+                .padding(16.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                NgCheck(app.enabled, null)
                 AppIcon(g, app.pkg, app.label)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     NgText(app.label, lines = 1)
@@ -105,8 +136,8 @@ private fun AppChoice(g: Guard, app: MonitoredApp, visible: Boolean) {
                     if (!visible) NgText("未安装或系统不可见", muted = true)
                 }
             }
-            if (app.enabled) NgLink(if (expanded) "收起" else "独立设置") { expanded = !expanded }
+            Switch(app.enabled, { g.setAppEnabled(app, it) },
+                Modifier.padding(end = 16.dp).semantics { contentDescription = "启用${app.label}守护" })
         }
-        NgExpand(app.enabled && expanded) { AppOverrides(g, app) }
     }
 }
