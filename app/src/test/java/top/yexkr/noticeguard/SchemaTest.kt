@@ -11,6 +11,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import top.yexkr.noticeguard.data.GuardDb
+import top.yexkr.noticeguard.data.Handling
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -36,6 +37,8 @@ class SchemaTest {
                 }
             }
             db.execSQL("INSERT INTO MonitoredApp(pkg,label,enabled,bypass,vibration) VALUES('a.b','测试',1,0,0)")
+            db.execSQL("INSERT INTO Rule(kind,pattern,pkg,display,important) VALUES('CONTACT','小周','a.b','同事',0)")
+            db.execSQL("INSERT INTO Rule(kind,pattern,display,important) VALUES('CONTACT','小周','通用名',0)")
             db.version = 1
         }
         val upgraded = Room.databaseBuilder(context, GuardDb::class.java, name).addMigrations(GuardDb.upgrade, GuardDb.reminderOptions).build()
@@ -45,6 +48,12 @@ class SchemaTest {
             assertNull(app.policy)
             assertNull(app.delivery)
             assertNull(app.mode)
+            assertEquals(Handling.REMIND, app.unmatched)
+            assertNull(app.backoff)
+            val contact = upgraded.dao().allContacts().single()
+            assertEquals("a.b", contact.pkg)
+            assertEquals("同事", contact.display)
+            assertEquals(Handling.REMIND, contact.handling)
         } finally {
             upgraded.close()
         }

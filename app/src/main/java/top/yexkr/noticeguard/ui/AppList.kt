@@ -40,19 +40,7 @@ fun AppList(g: Guard, saved: List<MonitoredApp>, access: Access, revision: Int, 
             val current = saved.find { it.pkg == pkg }
             val label = catalog?.byPackage?.get(pkg)?.label ?: current?.label ?: pkg
             val app = current?.copy(label = label) ?: MonitoredApp(pkg, label)
-            NgPage("独立设置", { detail = null }) {
-                item { NgCard {
-                    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        AppIcon(g, pkg, label)
-                        Column(Modifier.weight(1f)) {
-                            NgText(label, strong = true)
-                            NgText(if (app.enabled) "已启用" else "未启用，设置将在启用后生效", muted = true)
-                        }
-                    }
-                } }
-                item { NgCard { AppOverrides(g, app) } }
-            }
+            AppDetails(g, app) { detail = null }
         }
     }
 }

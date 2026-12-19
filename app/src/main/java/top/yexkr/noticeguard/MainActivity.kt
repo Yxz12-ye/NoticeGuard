@@ -83,7 +83,7 @@ class MainActivity : ComponentActivity() {
                         if (current == 6) leave() else step = current + 1
                     }
                 }, { step = 1 }, { page = "apps" })
-                shown.page == "rules" -> Rules(g, apps, p) { page = "" }
+                shown.page == "rules" -> Rules(g, apps) { page = "" }
                 shown.page == "events" -> Events(g) { page = "" }
                 shown.tab == 0 -> Inbox(g, pending, apps, missing, selection,
                     { missing.firstOrNull()?.let { step = it } }, { page = "apps" })

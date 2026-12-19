@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.map
-import top.yexkr.noticeguard.engine.ContactMode
 import top.yexkr.noticeguard.engine.Options
 import top.yexkr.noticeguard.engine.Step
 
@@ -17,9 +16,6 @@ class Settings(private val context: Context) {
         val quiet = booleanPreferencesKey("quiet")
         val start = intPreferencesKey("start")
         val end = intPreferencesKey("end")
-        val pass = booleanPreferencesKey("pass")
-        val contactMode = stringPreferencesKey("contact_mode")
-        fun contactMode(p: Preferences) = ContactMode.entries.firstOrNull { it.name == p[contactMode] } ?: ContactMode.OFF
         val delivery = stringPreferencesKey("delivery")
         private val legacyMode = stringPreferencesKey("mode")
         val mode = stringPreferencesKey("effect")
@@ -34,7 +30,7 @@ class Settings(private val context: Context) {
         fun background(index: Int) = booleanPreferencesKey("background$index")
         fun options(p: Preferences) = Options(
             minutes = p[interval] ?: 5, backoff = p[backoff] == true, quiet = p[quiet] != false,
-            start = p[start] ?: 1380, end = p[end] ?: 420, passImportant = p[pass] == true,
+            start = p[start] ?: 1380, end = p[end] ?: 420,
             // Before delivery was configurable, SILENT meant status only, not a silent message.
             delivery = p[delivery]?.let(Delivery::valueOf)
                 ?: if (p[legacyMode] == Mode.SILENT.name) Delivery.SUMMARY else Delivery.NEW,

@@ -31,14 +31,14 @@ private fun <T> Guard.set(key: Preferences.Key<T>, value: T) = submit {
     settings.step(5, Step.DONE)
     reconcile()
 }
-private fun deliveryText(d: Delivery?) = when (d) {
+internal fun deliveryText(d: Delivery?) = when (d) {
     Delivery.NEW -> "每次发送新通知"
     Delivery.UPDATE -> "更新已有通知"
     Delivery.SUMMARY -> "仅更新常驻通知"
     null -> "跟随全局"
 }
 
-private fun modeText(m: Mode?) = when (m) {
+internal fun modeText(m: Mode?) = when (m) {
     Mode.SOUND -> "声音和振动"
     Mode.SOUND_ONLY -> "仅声音"
     Mode.VIBRATE -> "仅振动"
@@ -73,7 +73,6 @@ private fun policyText(p: Policy?) = when (p) {
         NgExpand(o.quiet) {
             NgRow("从 ${time(o.start)} 开始") { pick(o.start, Settings.start) }
             NgRow("到 ${time(o.end)} 结束") { pick(o.end, Settings.end) }
-            NgSwitch("允许关键联系人穿透", o.passImportant, "免打扰时段内仍按原间隔提醒，不影响系统勿扰") { g.set(Settings.pass, it) }
         }
         NgChoice("识别不到发送人时", o.policy, Policy.entries, ::policyText) { g.set(Settings.policy, it.name) }
         if (p[Settings.policy] == null) NgSwitch("首次识别失败时提示", p[Settings.hint] != false) { g.set(Settings.hint, it) }
@@ -101,8 +100,8 @@ private fun policyText(p: Policy?) = when (p) {
             }
         }
         item { NgCard {
-            NgRow("应用白名单", "用开关启用守护，点按应用设置提醒") { open("apps") }
-            NgRow("联系人与规则", "联系人黑白名单、别名、关键词与忽略列表") { open("rules") }
+            NgRow("应用白名单", "用开关启用守护，点按应用设置提醒和联系人") { open("apps") }
+            NgRow("关键词与忽略列表", "按应用或发送人筛选消息，管理已忽略的会话") { open("rules") }
         } }
         item { GlobalSettings(g, access.prefs) }
         item {
@@ -149,6 +148,7 @@ private fun policyText(p: Policy?) = when (p) {
     NgExpand(app.delivery != Delivery.SUMMARY) {
         NgChoice("提醒效果", app.mode, listOf(null) + Mode.entries, ::modeText) { g.updateApp(app) { copy(mode = it) } }
     }
+    NgChoice("逐次延长间隔", app.backoff, listOf(null, true, false), { toggleText(it, "跟随全局") }) { g.updateApp(app) { copy(backoff = it) } }
     NgSwitch("穿透免打扰", app.bypass) { g.updateApp(app) { copy(bypass = it) } }
     NgChoice("识别不到发送人时", app.policy, listOf(null) + Policy.entries, ::policyText) { g.updateApp(app) { copy(policy = it) } }
     NgChoice("振动模式", app.vibration, listOf(0, 1, 2), { listOf("默认", "短振两次", "长振")[it] }) { g.updateApp(app) { copy(vibration = it) } }
@@ -163,72 +163,47 @@ private fun policyText(p: Policy?) = when (p) {
     if (app.sound != null) NgLink("恢复默认铃声") { g.updateApp(app) { copy(sound = null) } }
 }
 
-@Composable private fun ContactFilter(mode: ContactMode, hasContacts: Boolean, change: (ContactMode) -> Unit) {
-    val emptyAllow = mode == ContactMode.ALLOW && !hasContacts
-    val hint = when (mode) {
-        ContactMode.OFF -> "联系人规则只设置别名和关键联系人，不限制谁能提醒。"
-        ContactMode.ALLOW -> if (emptyAllow) "白名单为空，所有应用的新消息都不会提醒。请添加有效的联系人规则。"
-            else "所有已启用的应用都只提醒名单内的联系人。无法识别发送人时不提醒。"
-        ContactMode.BLOCK -> "匹配联系人规则的新消息只存档，不提醒。其他消息按原规则处理。"
-    }
-    NgCard {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            NgText("联系人过滤", strong = true)
-            NgTabs(listOf("不过滤", "白名单", "黑名单"), mode.ordinal) { change(ContactMode.entries[it]) }
-            NgText(hint, muted = !emptyAllow, warning = emptyAllow)
-            if (mode != ContactMode.OFF) NgText("同一应用内，同一联系人的未读消息合并为一条提醒。", muted = true)
-        }
-    }
-}
-
-@Composable fun Rules(g: Guard, apps: List<MonitoredApp>, prefs: Preferences, back: () -> Unit) {
+@Composable fun Rules(g: Guard, apps: List<MonitoredApp>, back: () -> Unit) {
     val rules by remember { g.dao.rules() }.collectAsStateWithLifecycle(emptyList())
-    val mode = Settings.contactMode(prefs)
-    val labels = listOf("联系人", "包含关键词", "排除关键词", "忽略应用", "忽略会话")
-    var kind by rememberSaveable { mutableStateOf(Kind.CONTACT) }
+    val labels = listOf("包含关键词", "排除关键词", "忽略应用", "忽略会话")
+    var kind by rememberSaveable { mutableStateOf(Kind.INCLUDE) }
     var pattern by rememberSaveable { mutableStateOf("") }
-    var extra by rememberSaveable { mutableStateOf("") }
+    var sender by rememberSaveable { mutableStateOf("") }
     var pkg by rememberSaveable { mutableStateOf<String?>(null) }
-    var important by rememberSaveable { mutableStateOf(false) }
-    val enabled = remember(apps) { apps.filter { it.enabled }.map { it.pkg }.toSet() }
-    val hasContacts = rules.any { it.kind == Kind.CONTACT && (it.pkg == null || it.pkg in enabled) }
+    val enabled = remember(apps) { apps.filter { it.enabled }.map { it.pkg } }
     val names = remember(apps) {
         val counts = apps.groupingBy { it.label }.eachCount()
         apps.associate { it.pkg to if (counts[it.label] == 1) it.label else "${it.label}（${it.pkg}）" }
     }
     fun scopeLabel(key: String?) = if (key == null) "所有已启用应用" else names[key] ?: key
     val available = pkg == null || pkg in enabled
-    NgPage("联系人与规则", back) {
-        item { ContactFilter(mode, hasContacts) { next ->
-            g.submit { settings.put(Settings.contactMode, next.name) }
-        } }
+    NgPage("关键词与忽略列表", back) {
         item { NgCard {
-            NgChoice("新增规则", kind, Kind.entries.take(3), { labels[it.ordinal] }) { kind = it; extra = "" }
+            NgChoice("新增规则", kind, listOf(Kind.INCLUDE, Kind.EXCLUDE), { labels[it.ordinal] }) { kind = it }
             NgChoice("适用范围", pkg, listOf(null) + enabled, ::scopeLabel) { pkg = it }
             if (!available) NgRow("该应用未启用，请重新选择适用范围")
             else if (enabled.isEmpty()) NgRow("在「应用白名单」启用应用后，可为单个应用添加规则")
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                NgField(if (kind == Kind.CONTACT) "发送人原名" else "关键词（普通文本）", pattern) { pattern = it }
-                NgField(if (kind == Kind.CONTACT) "显示别名（可选）" else "限发送人原名（可选）", extra) { extra = it }
+                NgField("关键词（普通文本）", pattern) { pattern = it }
+                NgField("限发送人原名（可选）", sender) { sender = it }
             }
-            if (kind != Kind.CONTACT) NgRow("排除优先，仅影响新通知", "有包含规则时，范围内至少命中一个包含词才会提醒。其余只存档。")
-            else if (mode != ContactMode.BLOCK) NgSwitch("关键联系人", important,
-                "在「提醒偏好」开启「允许关键联系人穿透」后，此人的消息在免打扰时段也会提醒。") { important = it }
+            NgRow("排除优先，仅影响新通知", "有包含规则时，范围内至少命中一个包含词才会提醒。其余只存档。")
             NgButton("添加规则", Modifier.fillMaxWidth().padding(16.dp), pattern.isNotBlank() && available) {
-                val contact = kind == Kind.CONTACT
-                val value = extra.trim().ifEmpty { null }
-                val rule = Rule(kind = kind, pattern = pattern.trim(), pkg = pkg,
-                    contact = if (contact) null else value, display = if (contact) value else null,
-                    important = contact && mode != ContactMode.BLOCK && important)
+                val rule = Rule(kind = kind, pattern = pattern.trim(), pkg = pkg, contact = sender.trim().ifEmpty { null })
                 g.submit { dao.add(rule) }
-                pattern = ""; extra = ""; important = false
+                pattern = ""; sender = ""
             }
         } }
-        items(rules, key = { it.id }) { rule -> NgCard {
-            NgRow("${labels[rule.kind.ordinal]} · ${rule.pattern}", listOfNotNull(scopeLabel(rule.pkg), rule.display,
-                rule.contact, if (rule.important) "关键联系人" else null).joinToString(" · "))
-            NgLink("删除规则") { g.submit { dao.delete(rule) } }
-        } }
+        val (ignored, keywords) = rules.partition { it.kind == Kind.IGNORE_APP || it.kind == Kind.IGNORE_CONVERSATION }
+        for ((heading, entries) in listOf("关键词" to keywords, "忽略列表" to ignored)) {
+            if (entries.isEmpty()) continue
+            item { NgHeading(heading) }
+            items(entries, key = { it.id }) { rule -> NgCard {
+                val title = if (rule.kind == Kind.IGNORE_APP) "忽略应用" else "${labels[rule.kind.ordinal]} · ${rule.pattern}"
+                NgRow(title, listOfNotNull(scopeLabel(rule.pkg), rule.contact).joinToString(" · "))
+                NgLink("删除规则") { g.submit { dao.delete(rule) } }
+            } }
+        }
     }
 }
 

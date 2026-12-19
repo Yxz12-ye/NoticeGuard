@@ -49,7 +49,7 @@ class PolicyTest {
         assertEquals(5000L, r.updatedAt)
         assertEquals(301000L, due(r, app, normal, 5000))
         assertEquals(1, combineRecord(r.copy(state = State.ACKED), record()).msgCount)
-        assertEquals(1, combineRecord(r, record(source.copy(key = "second"))).msgCount)
+        assertEquals(6, combineRecord(r, record(source.copy(key = "second"))).msgCount)
     }
     @Test fun exponentialBackoffIsBounded() {
         assertEquals(listOf(5,10,20,30,30), (0..4).map { delayMinutes(5,it,true) })
@@ -72,10 +72,10 @@ class PolicyTest {
         assertNull(deadline(record(), normal.copy(timeout = false, retention = 0)))
     }
     @Test fun allFallbacksAndContactIsolation() {
-        val alias = Rule(kind = Kind.CONTACT, pattern = "群聊", important = true)
-        val a = classify(unknown, Policy.TITLE, listOf(alias))!!
+        val alias = Contact(unknown.pkg, "群聊", "错误别名")
+        val a = classify(unknown, Policy.TITLE, emptyList(), listOf(alias))!!
         assertEquals("群聊", a.name)
-        assertFalse(a.important)
+        assertNull(a.alias)
         val b = classify(unknown, Policy.MERGE, emptyList())!!
         assertEquals("未知发送人", b.name)
         assertEquals(2, combineRecord(b, b.copy(notifyKey = "another")).msgCount)
@@ -87,11 +87,10 @@ class PolicyTest {
         assertEquals("李姐", n.sender())
         assertEquals("张姐", n.copy(person = "张姐").sender())
         assertEquals("小周", source.sender())
-        val contact = Rule(kind = Kind.CONTACT, pattern = "李姐", display = "负责人", important = true)
+        val contact = Contact(n.pkg, "李姐", "负责人")
         val include = Rule(kind = Kind.INCLUDE, pattern = "确认", pkg = n.pkg)
         val exclude = Rule(kind = Kind.EXCLUDE, pattern = "请", contact = "李姐")
-        val r = classify(n, Policy.DROP, listOf(contact,include))!!
-        assertTrue(r.important)
+        val r = classify(n, Policy.DROP, listOf(include), listOf(contact))!!
         assertEquals("负责人", r.name)
         assertEquals(State.EXPIRED, classify(n,Policy.TITLE,listOf(include,exclude))!!.state)
         assertEquals(State.PENDING, classify(source,Policy.TITLE,listOf(include))!!.state)
@@ -99,49 +98,62 @@ class PolicyTest {
     }
     @Test fun messageCountersFoldAcrossAppsWithoutMatchingOtherNicknames() {
         val chat = source.copy(pkg = "example.chat", label = "聊天")
-        val contact = Rule(kind = Kind.CONTACT, pattern = "小周", pkg = chat.pkg, display = "同事", important = true)
+        val contact = Contact(chat.pkg, "小周", "同事")
         for (title in listOf("小周(3条新消息)", "小周(3条新消息)(2)", "小周（ 12 条新消息 ） （2）",
             "小周(还有2个信息)", "[小周]（还有 3 条新消息）", "小周 (99+条消息)")) {
             val n = chat.copy(title = title, summary = true, text = "时间：下午三点")
-            val r = classify(n, Policy.TITLE, listOf(contact), ContactMode.ALLOW)!!
+            val r = classify(n, Policy.TITLE, emptyList(), listOf(contact), Handling.ARCHIVE)!!
             assertEquals(State.PENDING, r.state)
-            assertTrue(r.important)
             assertEquals("同事", r.name)
             assertEquals("小周", r.conversation)
             assertEquals(title, r.title)
             assertEquals("小周", chat.copy(person = title).sender())
             assertEquals("小周", chat.copy(group = true, text = "$title：你好").sender())
             assertEquals("小周", source.copy(title = title).sender())
-            assertEquals(State.EXPIRED, classify(n, Policy.TITLE, listOf(contact), ContactMode.BLOCK)!!.state)
+            assertEquals(State.EXPIRED, classify(n, Policy.TITLE, emptyList(), listOf(contact.copy(handling = Handling.ARCHIVE)))!!.state)
         }
         for (other in listOf("小周老师", "小周(2)", "小周(工作)", "小周(还有2个信息)老师")) {
             assertEquals(other, chat.copy(person = other).sender())
-            assertEquals(State.EXPIRED, classify(chat.copy(title = other), Policy.TITLE, listOf(contact), ContactMode.ALLOW)!!.state)
+            assertEquals(State.EXPIRED, classify(chat.copy(title = other), Policy.TITLE, emptyList(), listOf(contact), Handling.ARCHIVE)!!.state)
         }
         assertEquals("小周(2)", chat.copy(person = "小周(2)(3条新消息)(2)").sender())
         assertNull(chat.copy(title = "聊天(还有2条消息)", summary = true).sender())
         assertNull(chat.copy(title = "小周(3条新消息)(2)", group = true).sender())
-        assertEquals("小周", classify(chat, Policy.TITLE, listOf(contact), ContactMode.ALLOW)!!.sender)
+        assertEquals("小周", classify(chat, Policy.TITLE, emptyList(), listOf(contact), Handling.ARCHIVE)!!.sender)
     }
 
-    @Test fun contactFiltersRespectScopeAndExistingPolicies() {
-        val rule = Rule(kind = Kind.CONTACT, pattern = "小周", pkg = source.pkg, important = true)
+    @Test fun contactExceptionsAreScopedAndRespectExistingPolicies() {
+        val contact = Contact(source.pkg, "小周")
         val other = source.copy(pkg = "com.tencent.mobileqq")
-        val allow = ContactMode.ALLOW
-        val block = ContactMode.BLOCK
-        assertEquals(ContactMode.OFF, Settings.contactMode(androidx.datastore.preferences.core.emptyPreferences()))
-        assertEquals(State.PENDING, classify(source, Policy.TITLE, listOf(rule), allow)!!.state)
-        assertEquals(State.EXPIRED, classify(other, Policy.TITLE, listOf(rule), allow)!!.state)
-        assertEquals(State.PENDING, classify(other, Policy.TITLE, listOf(rule.copy(pkg = null)), allow)!!.state)
-        assertEquals(State.EXPIRED, classify(source, Policy.TITLE, listOf(rule), block)!!.state)
-        assertEquals(State.PENDING, classify(other, Policy.TITLE, listOf(rule), block)!!.state)
-        assertEquals(State.EXPIRED, classify(source, Policy.TITLE, emptyList(), allow)!!.state)
-        assertEquals(State.EXPIRED, classify(unknown, Policy.MERGE, listOf(rule), allow)!!.state)
-        assertEquals(State.PENDING, classify(unknown, Policy.TITLE, listOf(rule), block)!!.state)
-        assertNull(classify(unknown, Policy.DROP, listOf(rule), allow))
+        fun result(n: Incoming, unmatched: Handling, rule: Contact = contact, rules: List<Rule> = emptyList()) =
+            classify(n, Policy.TITLE, rules, listOf(rule), unmatched)?.state
+        assertEquals(State.PENDING, result(source, Handling.IGNORE))
+        assertEquals(State.PENDING, result(source, Handling.ARCHIVE))
+        assertEquals(State.EXPIRED, result(other, Handling.ARCHIVE))
+        assertNull(result(other, Handling.IGNORE))
+        assertEquals(State.PENDING, result(other, Handling.REMIND))
+        assertNull(result(source, Handling.REMIND, contact.copy(handling = Handling.IGNORE)))
+        assertEquals(State.EXPIRED, result(source, Handling.REMIND, contact.copy(handling = Handling.ARCHIVE)))
+        assertEquals(State.EXPIRED, result(source, Handling.ARCHIVE, contact.copy(handling = null)))
+        assertEquals(State.EXPIRED, result(unknown, Handling.ARCHIVE))
+        assertNull(result(unknown, Handling.IGNORE))
+        assertNull(classify(unknown, Policy.DROP, emptyList(), listOf(contact)))
         val exclude = Rule(kind = Kind.EXCLUDE, pattern = "你好")
-        assertEquals(State.EXPIRED, classify(source, Policy.TITLE, listOf(rule, exclude), allow)!!.state)
-        assertNull(classify(source, Policy.TITLE, listOf(rule, Rule(kind = Kind.IGNORE_APP, pattern = source.pkg)), allow))
+        assertEquals(State.EXPIRED, result(source, Handling.IGNORE, rules = listOf(exclude)))
+        assertNull(result(source, Handling.REMIND, rules = listOf(Rule(kind = Kind.IGNORE_APP, pattern = source.pkg))))
+    }
+
+    @Test fun contactPreferencesInheritEachSettingIndependently() {
+        val parent = app.copy(minutes = 3, mode = Mode.VIBRATE, bypass = true, backoff = true)
+        val contact = Contact(app.pkg, "小周", minutes = 1, bypass = false, backoff = false, delivery = Delivery.UPDATE)
+        val effective = parent.withOverrides(contact)
+        assertEquals(Mode.VIBRATE, effective.mode)
+        assertEquals(Delivery.UPDATE, effective.delivery)
+        assertFalse(effective.bypass)
+        assertEquals(61000L, due(record().copy(remindCount = 2), effective, normal.copy(backoff = true), 1000))
+        assertEquals(721000L, due(record().copy(remindCount = 2), parent, normal, 1000))
+        assertEquals(parent, parent.withOverrides(null))
+        assertEquals(parent, parent.withOverrides(contact.copy(pkg = "other")))
     }
 
     @Test fun skippedAndFailedChecksDoNotPass() {
@@ -158,7 +170,7 @@ class PolicyTest {
         val o = Options()
         assertEquals(epoch(7, 0) + DAY, due(r, app, o, r.postAt))
         assertEquals(epoch(23, 0), due(r, app.copy(bypass = true), o, r.postAt))
-        assertEquals(epoch(23, 0), due(r.copy(important = true), app, o.copy(passImportant = true), r.postAt))
+        assertEquals(epoch(23, 0), due(r, app.withOverrides(Contact(app.pkg, "小周", bypass = true)), o, r.postAt))
         assertNull(due(r.copy(state = State.ACKED), app, o, r.postAt))
     }
     @Test fun silentEffectDoesNotDisableNewNotifications() {

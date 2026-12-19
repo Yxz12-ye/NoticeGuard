@@ -58,23 +58,24 @@ class Guard : Application() {
         val previous = dao.origin(n.key)
         if (previous != null && (previous.posted > n.time || reconnect && previous.posted == n.time)) return
         val policy = app.policy ?: Settings.options(prefs).policy
-        val mode = if (n.test) ContactMode.OFF else Settings.contactMode(prefs)
-        val fresh = classify(n, policy, if (n.test) emptyList() else dao.rules().first(), mode) ?: return
+        val fresh = if (n.test) classify(n, policy, emptyList()) else
+            classify(n, policy, dao.rules().first(), dao.contacts(n.pkg).first(), app.unmatched)
+        if (fresh == null) return
         val old = when {
             fresh.state == State.EXPIRED -> null
             fresh.mergedUnknown -> dao.unknown(n.pkg)
-            mode != ContactMode.OFF && fresh.sender != null -> dao.activeContact(n.pkg, fresh.sender)
+            !n.test && fresh.sender != null -> dao.activeContact(n.pkg, fresh.sender)
             else -> previous?.let { dao.record(it.recordId) }
         }
         // A retried self-test must traverse the delivery path again, even with the same system key.
         val record = if (n.test && old?.test == true && old.state == State.REMINDING)
-            fresh.copy(id = old.id, notificationId = old.notificationId) else combineRecord(old, fresh, mode)
+            fresh.copy(id = old.id, notificationId = old.notificationId) else combineRecord(old, fresh)
         db.withTransaction {
             val id = if (record.id == 0L) dao.insert(record) else record.id.also { dao.update(record) }
             dao.link(Origin(n.key, id, n.time))
             logEvent(n.pkg, null, record.state.name)
         }
-        if (!n.test && fresh.sender == null && app.policy == null && prefs[Settings.policy] == null &&
+        if (!n.test && app.unmatched == Handling.REMIND && fresh.sender == null && app.policy == null && prefs[Settings.policy] == null &&
             prefs[Settings.hint] != false && alerts.hint()) settings.put(Settings.hint, false)
         if (n.test) alerts.cancelSample()
         reconcile()
@@ -132,10 +133,12 @@ class Guard : Application() {
         val o = settings.options.first()
         val apps = dao.apps().first().associateBy { it.pkg }
         val active = dao.active()
+        val contacts = if (active.isEmpty()) emptyMap() else dao.allContacts().associateBy { it.pkg to it.sender }
         val keep = mutableListOf<Record>()
         val times = mutableListOf<Long>()
         for (r in active) {
-            val app = apps[r.appPkg]
+            val contact = r.sender?.let { contacts[r.appPkg to it] }
+            val app = apps[r.appPkg]?.withOverrides(contact)
             val expiry = deadline(r, o)
             val next = due(r, app, o, now)
             val capped = o.maximum > 0 && r.remindCount >= o.maximum

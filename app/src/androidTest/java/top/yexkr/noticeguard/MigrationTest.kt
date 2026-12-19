@@ -16,13 +16,15 @@ class MigrationTest {
             execSQL("INSERT INTO MonitoredApp(pkg,label,enabled,bypass,vibration) VALUES('a.b','测试',1,0,0)")
             close()
         }
-        helper.runMigrationsAndValidate(name, 3, true, GuardDb.upgrade, GuardDb.reminderOptions).apply {
-            query("SELECT enabled,policy,delivery,mode FROM MonitoredApp WHERE pkg='a.b'").use {
+        helper.runMigrationsAndValidate(name, 4, true, GuardDb.upgrade, GuardDb.reminderOptions).apply {
+            query("SELECT enabled,policy,delivery,mode,unmatched,backoff FROM MonitoredApp WHERE pkg='a.b'").use {
                 assertTrue(it.moveToFirst())
                 assertEquals(1, it.getInt(0))
                 assertTrue(it.isNull(1))
                 assertTrue(it.isNull(2))
                 assertTrue(it.isNull(3))
+                assertEquals("REMIND", it.getString(4))
+                assertTrue(it.isNull(5))
             }
             close()
         }

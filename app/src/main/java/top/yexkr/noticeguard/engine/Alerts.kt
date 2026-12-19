@@ -107,10 +107,13 @@ class Alerts(private val context: Context) {
             Delivery.UPDATE -> previous
             Delivery.SUMMARY -> return null
         }
+        val read = broadcast(READ, r.id)
         val message = builder(channel(app, mode)).setContentTitle("${r.appLabel} · ${r.name.take(100)}")
-            .setContentText(if (r.test) "请点下方的「已读」完成测试" else r.body.takeLast(300))
+            .setContentIntent(read).setAutoCancel(true)
+            .setSubText("点按即已读")
+            .setContentText(if (r.test) "点按这条提醒即可完成测试" else r.body.takeLast(300))
             .setNumber(r.msgCount).addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?,
-                "已读", broadcast(READ, r.id)).build()).build()
+                "已读", read).build()).build()
         // Only retire the previous reminder after the new post succeeds. Never touch the source.
         if (!post(r.id.toString(), id, message)) return null
         if (previous != id) cancel(r)

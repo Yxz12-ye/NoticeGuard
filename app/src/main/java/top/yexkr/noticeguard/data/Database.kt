@@ -8,7 +8,8 @@ enum class Source { NOTIF_ACTION, APP_LIST, WIDGET, OTHER }
 enum class Policy { TITLE, MERGE, ARCHIVE, DROP }
 enum class Delivery { NEW, UPDATE, SUMMARY }
 enum class Mode { SOUND, VIBRATE, SOUND_ONLY, SILENT }
-enum class Kind { CONTACT, INCLUDE, EXCLUDE, IGNORE_APP, IGNORE_CONVERSATION }
+enum class Kind { INCLUDE, EXCLUDE, IGNORE_APP, IGNORE_CONVERSATION }
+enum class Handling { REMIND, ARCHIVE, IGNORE }
 
 @Entity
 data class MonitoredApp(
@@ -16,6 +17,16 @@ data class MonitoredApp(
     val minutes: Int? = null, val bypass: Boolean = false, val sound: String? = null,
     val policy: Policy? = null, val vibration: Int = 0, val enabledAt: Long? = null,
     val delivery: Delivery? = null, val mode: Mode? = null,
+    @ColumnInfo(defaultValue = "'REMIND'") val unmatched: Handling = Handling.REMIND,
+    val backoff: Boolean? = null,
+)
+
+@Entity(primaryKeys = ["pkg", "sender"])
+data class Contact(
+    val pkg: String, val sender: String, val display: String? = null,
+    val handling: Handling? = Handling.REMIND, val minutes: Int? = null,
+    val delivery: Delivery? = null, val mode: Mode? = null,
+    val bypass: Boolean? = null, val backoff: Boolean? = null,
 )
 
 @Entity(indices = [Index("appPkg", "state"), Index("state", "nextRemindAt"), Index("notifyKey")])
@@ -28,7 +39,7 @@ data class Record(
     val state: State = State.PENDING, val ackAt: Long? = null, val ackSource: Source? = null,
     val remindCount: Int = 0, val lastRemindAt: Long? = null, val nextRemindAt: Long? = null,
     val notificationId: Int? = null,
-    val important: Boolean = false, val mergedUnknown: Boolean = false, val test: Boolean = false,
+    val mergedUnknown: Boolean = false, val test: Boolean = false,
 ) {
     val name get() = alias ?: sender ?: title.ifBlank { "未知发送人" }
 }
@@ -46,7 +57,7 @@ data class Search(val appLabel: String, val title: String, val sender: String?, 
 data class Rule(
     @PrimaryKey(autoGenerate = true) val id: Long = 0, val kind: Kind,
     val pattern: String, val pkg: String? = null, val contact: String? = null,
-    val display: String? = null, val important: Boolean = false,
+    val display: String? = null,
 )
 
 @Entity
@@ -84,6 +95,10 @@ interface GuardDao {
     fun apps(): Flow<List<MonitoredApp>>
     @Query("SELECT * FROM MonitoredApp WHERE pkg=:pkg") suspend fun app(pkg: String): MonitoredApp?
     @Upsert suspend fun save(app: MonitoredApp)
+    @Query("SELECT * FROM Contact WHERE pkg=:pkg ORDER BY sender") fun contacts(pkg: String): Flow<List<Contact>>
+    @Query("SELECT * FROM Contact") suspend fun allContacts(): List<Contact>
+    @Upsert suspend fun save(contact: Contact)
+    @Delete suspend fun delete(contact: Contact)
     @Query("SELECT * FROM Rule ORDER BY id DESC") fun rules(): Flow<List<Rule>>
     @Insert suspend fun add(rule: Rule)
     @Delete suspend fun delete(rule: Rule)
@@ -92,8 +107,20 @@ interface GuardDao {
     @Query("SELECT * FROM Event ORDER BY id DESC LIMIT 50") fun events(): Flow<List<Event>>
 }
 
-@Database(entities = [MonitoredApp::class, Record::class, Origin::class, Search::class, Rule::class, Event::class], version = 3)
+@Database(entities = [MonitoredApp::class, Contact::class, Record::class, Origin::class, Search::class, Rule::class, Event::class],
+    version = 4, autoMigrations = [AutoMigration(from = 3, to = 4, spec = GuardDb.ContactSettings::class)])
 abstract class GuardDb : RoomDatabase() {
+    @DeleteColumn(tableName = "Record", columnName = "important")
+    @DeleteColumn(tableName = "Rule", columnName = "important")
+    class ContactSettings : androidx.room.migration.AutoMigrationSpec {
+        override fun onPostMigrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+            db.execSQL("""INSERT OR IGNORE INTO Contact(pkg,sender,display,handling)
+                SELECT a.pkg,r.pattern,r.display,'REMIND' FROM Rule r JOIN MonitoredApp a ON r.pkg IS NULL OR r.pkg=a.pkg
+                WHERE r.kind='CONTACT' ORDER BY r.pkg IS NULL, r.id DESC""")
+            db.execSQL("DELETE FROM Rule WHERE kind='CONTACT'")
+        }
+    }
+
     companion object {
         val upgrade = object : androidx.room.migration.Migration(1, 2) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {

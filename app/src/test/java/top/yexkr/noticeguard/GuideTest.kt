@@ -19,7 +19,7 @@ import org.robolectric.shadows.ShadowBuild
 import top.yexkr.noticeguard.data.APP_LIST_PERMISSION
 import top.yexkr.noticeguard.data.MonitoredApp
 import top.yexkr.noticeguard.data.Settings
-import top.yexkr.noticeguard.engine.ContactMode
+import top.yexkr.noticeguard.data.Handling
 import top.yexkr.noticeguard.engine.Incoming
 import top.yexkr.noticeguard.engine.Step
 import top.yexkr.noticeguard.engine.guard
@@ -32,7 +32,6 @@ class GuideTest {
         override fun before() = runBlocking {
             val settings = RuntimeEnvironment.getApplication().guard.settings
             settings.put(Settings.entered, false)
-            settings.put(Settings.contactMode, ContactMode.OFF.name)
             settings.put(Settings.onboarding, List(7) { Step.TODO }.joinToString(","))
             repeat(3) { settings.put(Settings.background(it), false) }
         }
@@ -127,6 +126,7 @@ class GuideTest {
         onNodeWithText("其他应用").assertDoesNotExist()
         onNodeWithText("聊天助手").performScrollTo().performClick()
         onNodeWithText("未启用，设置将在启用后生效").assertExists()
+        onNode(hasScrollToIndexAction()).performScrollToNode(hasText("穿透免打扰"))
         onNodeWithText("穿透免打扰").performScrollTo().performClick()
         waitUntil(10000) { runBlocking { g.dao.app(pkg)?.bypass == true } }
         runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
@@ -158,6 +158,47 @@ class GuideTest {
         }
     }
 
+    @Test fun appDefaultAndContactExceptionsAreEditable(): Unit = with(ui) {
+        val g = activity.guard
+        val pkg = "example.chat"
+        runBlocking { g.dao.save(MonitoredApp(pkg, "聊天助手", true)) }
+        waitUntil(10000) { onAllNodesWithText("跳过").fetchSemanticsNodes().isNotEmpty() }
+        repeat(5) { onNodeWithText("跳过").performClick() }
+        onNodeWithText("选择要守护的应用").performScrollTo().performClick()
+        onNodeWithText("已启用 1").performClick()
+        waitUntil(10000) { onAllNodesWithText("聊天助手").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("聊天助手").performClick()
+        onNodeWithText("未匹配联系人").performScrollTo().performClick()
+        onNodeWithText("仅存档").performClick()
+        waitUntil(10000) { runBlocking { g.dao.app(pkg)?.unmatched == Handling.ARCHIVE } }
+        onNodeWithText("联系人独立设置").performScrollTo().performClick()
+        onNodeWithText("新增").performClick()
+        onAllNodes(hasSetTextAction())[0].performTextInput("小周")
+        onNodeWithText("正常提醒").assertExists()
+        onNodeWithText("提醒间隔").performScrollTo().performClick()
+        onNodeWithText("1 分钟").performClick()
+        fun save() {
+            onNode(hasScrollToIndexAction()).performScrollToNode(hasText("保存"))
+            onNodeWithText("保存").performScrollTo().performClick()
+        }
+        save()
+        waitUntil(10000) { onAllNodesWithText("小周").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("小周").performClick()
+        onNodeWithText("1 分钟").assertExists()
+        onNodeWithText("消息处理").performClick()
+        onNodeWithText("完全忽略").performClick()
+        save()
+        waitUntil(10000) { runBlocking { g.dao.allContacts().singleOrNull()?.handling == Handling.IGNORE } }
+        onNodeWithText("小周").performClick()
+        onNode(hasScrollToIndexAction()).performScrollToNode(hasText("删除独立设置"))
+        onNodeWithText("删除独立设置").performScrollTo().performClick()
+        onNodeWithText("确定").performClick()
+        waitUntil(10000) { onAllNodesWithText("还没有独立设置").fetchSemanticsNodes().isNotEmpty() }
+        runOnIdle { activity.onBackPressedDispatcher.onBackPressed() }
+        onNodeWithText("未匹配联系人").assertExists()
+        onNodeWithText("仅存档").assertExists()
+    }
+
     @Test fun ruleScopeOnlyOffersEnabledAppsByName(): Unit = with(ui) {
         val g = activity.guard
         runBlocking {
@@ -167,9 +208,7 @@ class GuideTest {
         waitUntil(10000) { onAllNodesWithText("跳过").fetchSemanticsNodes().isNotEmpty() }
         repeat(7) { onNodeWithText("跳过").performClick() }
         onNodeWithText("设置").performClick()
-        onNodeWithText("联系人与规则").performScrollTo().performClick()
-        onNodeWithText("白名单").performClick()
-        waitUntil(10000) { onAllNodesWithText("白名单为空", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("关键词与忽略列表").performScrollTo().performClick()
         onNodeWithText("适用范围").performScrollTo().performClick()
         onNodeWithText("其他应用").assertDoesNotExist()
         onNodeWithText("example.other").assertDoesNotExist()
@@ -177,12 +216,6 @@ class GuideTest {
         onAllNodes(hasSetTextAction())[0].performTextInput("小周")
         onNodeWithText("添加规则").performScrollTo().performClick()
         waitUntil(10000) { runBlocking { g.dao.rules().first().singleOrNull()?.pkg == "example.chat" } }
-        onNode(hasScrollToIndexAction()).performScrollToIndex(0)
-        onNodeWithText("黑名单").performClick()
-        waitUntil(10000) { runBlocking { Settings.contactMode(g.settings.data.first()) == ContactMode.BLOCK } }
-        onNodeWithText("‹ 返回").performClick()
-        onNodeWithText("联系人与规则").performScrollTo().performClick()
-        onNodeWithText("匹配联系人规则的新消息只存档", substring = true).assertExists()
     }
 
     @Test fun confirmReadAllHasEqualActionsAndCancelKeepsMessages(): Unit = with(ui) {

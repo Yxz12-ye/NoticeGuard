@@ -121,7 +121,7 @@ class Access(val context: Context, val prefs: Preferences, apps: List<MonitoredA
         1 -> NgPermissionIntro(R.drawable.ic_perm_access, "通知消失，消息仍在",
             "即使原应用撤回了通知，你仍能在待确认列表里找到它。")
         2 -> NgPermissionIntro(R.drawable.ic_perm_bell, "在通知栏直接确认",
-            "收到提醒时，点「已读」就能停止这条消息的后续提醒。")
+            "点按未读守卫的单条提醒即可标为已读，停止后续提醒。")
         3 -> NgPermissionIntro(R.drawable.ic_perm_shield, "锁屏后也能收到提醒",
             if (a.vendor) "请在系统中逐项设置。前三项打开后自动打勾，无需回来确认。"
             else "允许未读守卫在后台运行，减少系统省电策略的影响。")
@@ -171,7 +171,7 @@ class Access(val context: Context, val prefs: Preferences, apps: List<MonitoredA
             6 -> item {
                 NgCard {
                     NgRow(if (passed) "✓ 测试已通过" else "最后，试着确认一条消息",
-                        "发送本机测试通知后，下拉通知栏，在未读守卫的提醒上点「已读」。测试会立即振动一次。")
+                        "发送测试通知后，下拉通知栏，点按未读守卫的测试提醒即可。测试会立即振动一次。")
                     NgButton("发送测试提醒", Modifier.fillMaxWidth().padding(16.dp)) {
 
                         failed = false

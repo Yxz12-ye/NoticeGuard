@@ -1,13 +1,16 @@
 package top.yexkr.noticeguard
 
+import android.os.Looper
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import top.yexkr.noticeguard.data.*
 import top.yexkr.noticeguard.engine.*
@@ -15,26 +18,20 @@ import top.yexkr.noticeguard.engine.*
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ArchiveTest {
-    @Before fun resetContactFilter() = runBlocking {
-        // The preferences delegate outlives an individual Robolectric application.
-        val g = InstrumentationRegistry.getInstrumentation().targetContext.guard
-        g.settings.put(Settings.contactMode, ContactMode.OFF.name)
-    }
-
     @Test fun contactQueueFollowsSenderAcrossKeysUntilRead() = runBlocking {
         val g = InstrumentationRegistry.getInstrumentation().targetContext.guard
-        val app = MonitoredApp("com.tencent.mobileqq", "QQ", true)
+        val app = MonitoredApp("com.tencent.mobileqq", "QQ", true, unmatched = Handling.ARCHIVE)
         val time = System.currentTimeMillis()
         val first = Incoming(app.pkg, app.label, "first", time, "小周", "你好")
         g.dao.save(app)
         g.settings.put(Settings.quiet, false)
-        g.settings.put(Settings.contactMode, ContactMode.ALLOW.name)
-        g.dao.add(Rule(kind = Kind.CONTACT, pattern = "小周", pkg = app.pkg))
+        g.dao.save(Contact(app.pkg, "小周", minutes = 1))
         g.posted(first.copy(key = "ignored", title = "小周老师"))
         assertTrue(g.dao.active().isEmpty())
         assertEquals(State.EXPIRED, g.dao.record(g.dao.origin("ignored")!!.recordId)!!.state)
         g.posted(first)
         val original = g.dao.active().single()
+        assertEquals(time + MINUTE, original.nextRemindAt)
         val second = first.copy(key = "second", title = "小周(2条新消息)(2)", text = "在吗", time = time + 10)
         g.posted(second)
         g.posted(second, reconnect = true)
@@ -49,7 +46,8 @@ class ArchiveTest {
         g.posted(first.copy(time = time + 20))
         assertNotEquals(original.id, g.dao.active().single().id)
 
-        g.settings.put(Settings.contactMode, ContactMode.BLOCK.name)
+        g.dao.save(app.copy(unmatched = Handling.REMIND))
+        g.dao.save(Contact(app.pkg, "小周", handling = Handling.ARCHIVE))
         g.posted(second.copy(time = time + 30))
         assertEquals(1, g.dao.active().single().msgCount)
         g.posted(first.copy(title = "小李", time = time + 40))
@@ -58,8 +56,7 @@ class ArchiveTest {
 
         val other = MonitoredApp("example.chat", "聊天", true)
         g.dao.save(other)
-        g.dao.add(Rule(kind = Kind.CONTACT, pattern = "小周", pkg = other.pkg))
-        g.settings.put(Settings.contactMode, ContactMode.ALLOW.name)
+        g.dao.save(Contact(other.pkg, "小周"))
         g.posted(first.copy(pkg = other.pkg, label = other.label, key = "plain"))
         g.posted(second.copy(pkg = other.pkg, label = other.label, key = "counted"))
         assertEquals(2, g.dao.active().single { it.appPkg == other.pkg }.msgCount)
@@ -127,7 +124,11 @@ class ArchiveTest {
         val r = g.dao.active().single()
         assertEquals(now + 1, r.postAt)
         assertEquals(1, r.remindCount)
-        g.ack(setOf(r.id), Source.NOTIF_ACTION)
+        val reminder = g.alerts.manager.activeNotifications.single { it.tag == r.id.toString() }
+        reminder.notification.contentIntent.send()
+        shadowOf(Looper.getMainLooper()).idle()
+        withTimeout(5000) { while (Settings.steps(g.settings.data.first())[6] != Step.DONE) delay(10) }
+        assertTrue(g.dao.active().isEmpty())
         assertEquals(Step.DONE, Settings.steps(g.settings.data.first())[6])
     }
 
@@ -155,14 +156,21 @@ class ArchiveTest {
         val second = notifications().single()
         assertNotEquals(first.id, second.id)
         assertEquals("已读", second.notification.actions.single().title.toString())
+        assertEquals(second.notification.actions.single().actionIntent, second.notification.contentIntent)
+        assertTrue(shadowOf(g.alerts.ongoing(2).contentIntent).isActivity)
         assertEquals(2, g.dao.record(r.id)!!.remindCount)
         g.alerts.manager.cancel(second.tag, second.id)
         assertEquals(State.REMINDING, g.dao.record(r.id)!!.state)
         g.dao.update(g.dao.record(r.id)!!.copy(lastRemindAt = time))
         g.reconcile()
         assertNotEquals(second.id, notifications().single().id)
-        g.ack(setOf(r.id), Source.NOTIF_ACTION)
-        assertTrue(notifications().isEmpty())
+        notifications().single().notification.contentIntent.send()
+        shadowOf(Looper.getMainLooper()).idle()
+        withTimeout(5000) {
+            while (g.dao.record(r.id)?.state != State.ACKED || notifications().isNotEmpty()) delay(10)
+        }
+        assertEquals(Source.NOTIF_ACTION, g.dao.record(r.id)?.ackSource)
+        assertEquals(other.id, g.dao.active().single().id)
         assertTrue(g.alerts.manager.activeNotifications.any { it.tag == other.id.toString() })
         g.ack(null, Source.APP_LIST)
         assertTrue(g.alerts.manager.activeNotifications.none { it.tag != null })
