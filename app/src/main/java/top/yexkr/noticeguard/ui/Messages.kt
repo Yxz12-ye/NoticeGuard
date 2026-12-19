@@ -6,6 +6,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -18,6 +19,7 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yexkr.noticeguard.data.*
 import top.yexkr.noticeguard.data.Record
@@ -95,7 +97,7 @@ private val stamp = DateTimeFormatter.ofPattern("MM-dd HH:mm")
             if (moved < -88.dp.toPx()) read()
         }) { _, dx -> moved += dx }
     }
-    NgCard {
+    NgCard(Modifier.ngResize()) {
         Column(swipe.fillMaxWidth().combinedClickable(onClick = {
             if (selecting) toggle() else expanded = !expanded
         }, onLongClick = if (read != null) toggle else null).padding(16.dp),
@@ -131,7 +133,7 @@ private val stamp = DateTimeFormatter.ofPattern("MM-dd HH:mm")
     }
 }
 
-@Composable fun History(g: Guard, apps: List<MonitoredApp>, nav: @Composable () -> Unit) {
+@Composable fun History(g: Guard, apps: List<MonitoredApp>, nav: @Composable () -> Unit, active: Boolean) {
     val context = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var term by rememberSaveable { mutableStateOf("") }
@@ -153,15 +155,30 @@ private val stamp = DateTimeFormatter.ofPattern("MM-dd HH:mm")
             end?.let { LocalDate.ofEpochDay(it + 1).atStartOfDay(zone).toInstant().toEpochMilli() - 1 } ?: Long.MAX_VALUE,
             clean, "\"$phrase\"", limit)
     }.collectAsStateWithLifecycle(emptyList())
-    NgPage("历史", action = { NgLink("筛选") { filters = !filters } }, bottom = nav) {
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    BackHandler(active && filters) { filters = false }
+    NgPage("历史", action = {
+        NgLink(if (filters) "收起" else "筛选") {
+            filters = !filters
+            if (filters && list.canScrollBackward) scope.launch { list.animateScrollToItem(0) }
+        }
+    }, bottom = nav, listState = list) {
         item { NgTabs(listOf("已确认", "已过期"), tab) { tab = it } }
-        item { NgField("搜索应用、联系人或正文", term) { term = it.take(128) } }
-        if (filters) item { NgCard {
-            NgChoice("应用", pkg, listOf(null) + apps.map { it.pkg }, { key -> apps.find { it.pkg == key }?.label ?: "全部" }) { pkg = it }
-            NgRow("开始日期", start?.let { LocalDate.ofEpochDay(it).toString() } ?: "不限") { pick(start) { start = it } }
-            NgRow("结束日期", end?.let { LocalDate.ofEpochDay(it).toString() } ?: "不限") { pick(end) { end = it } }
-            NgLink("清除筛选") { start = null; end = null; pkg = null }
-        } }
+        item {
+            Column {
+                NgField("搜索应用、联系人或正文", term) { term = it.take(128) }
+                NgExpand(filters) {
+                    NgCard(Modifier.padding(top = 12.dp)) {
+                        NgChoice("应用", pkg, listOf(null) + apps.map { it.pkg },
+                            { key -> apps.find { it.pkg == key }?.label ?: "全部" }) { pkg = it }
+                        NgRow("开始日期", start?.let { LocalDate.ofEpochDay(it).toString() } ?: "不限") { pick(start) { start = it } }
+                        NgRow("结束日期", end?.let { LocalDate.ofEpochDay(it).toString() } ?: "不限") { pick(end) { end = it } }
+                        NgLink("清除筛选") { start = null; end = null; pkg = null }
+                    }
+                }
+            }
+        }
         if (records.isEmpty()) item { NgCard { NgRow("没有匹配的记录") } }
         items(records, key = { it.id }) { MessageCard(g, it) }
         if (records.size == limit) item { NgLink("加载更多") { limit += 60 } }

@@ -40,7 +40,7 @@ class MainActivity : ComponentActivity() {
         val p = prefs ?: return
         val apps by remember { g.dao.apps() }.collectAsStateWithLifecycle(emptyList())
         val pending by remember { g.dao.pending() }.collectAsStateWithLifecycle(emptyList())
-        val access = remember(revision, p, apps) { Access(this, p, apps) }
+        val access = remember(revision, p, apps) { Access(this, p, apps) { revision++ } }
         val steps = Settings.steps(p)
         val missing = steps.indices.filter { steps[it] != Step.DONE || !access.ready(it) }
         var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -69,20 +69,25 @@ class MainActivity : ComponentActivity() {
                 else -> tab = 0
             }
         }
-        val nav: @Composable () -> Unit = { NgNav(tab) { tab = it } }
-        key(step, tab, page) {
+        val target = Screen(tab, page, step)
+        NgScreens(target) { shown ->
+            val nav: @Composable () -> Unit = { NgNav(shown.tab) { tab = it } }
             when {
-                step >= 0 -> Guide(g, access, apps, step, steps, { step-- }, { skip ->
-                    val current = step
-                    val newState = transition(steps[current], skip, access.ready(current) && (current != 6 || steps[6] == Step.DONE))
-                    g.submit { settings.step(current, newState) }
-                    if (current == 6) leave() else step++
+                shown.step >= 0 -> Guide(g, access, apps, shown.step, steps, { if (step == shown.step) step-- }, { skip ->
+                    val current = shown.step
+                    if (step == current) {
+                        val verified = access.ready(current) && (current != 6 || steps[6] == Step.DONE)
+                        val newState = transition(steps[current], skip, verified)
+                        g.submit { settings.step(current, newState) }
+                        if (current == 6) leave() else step = current + 1
+                    }
                 }, { step = 1 })
-                page == "apps" -> AppList(g, apps) { page = "" }
-                page == "rules" -> Rules(g, apps) { page = "" }
-                page == "events" -> Events(g) { page = "" }
-                tab == 0 -> Inbox(g, pending, apps, missing, nav, { step = missing.first() }, { page = "apps" })
-                tab == 1 -> History(g, apps, nav)
+                shown.page == "apps" -> AppList(g, apps) { page = "" }
+                shown.page == "rules" -> Rules(g, apps) { page = "" }
+                shown.page == "events" -> Events(g) { page = "" }
+                shown.tab == 0 -> Inbox(g, pending, apps, missing, nav,
+                    { missing.firstOrNull()?.let { step = it } }, { page = "apps" })
+                shown.tab == 1 -> History(g, apps, nav, active = shown == target)
                 else -> PreferencesPage(g, access, nav, { page = it }, { step = 0 })
             }
         }

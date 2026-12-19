@@ -11,8 +11,8 @@ android {
         applicationId = "top.yexkr.noticeguard"
         minSdk = 29
         targetSdk = 37
-        versionCode = 26121902
-        versionName = "1.1.1"
+        versionCode = 26121903
+        versionName = "1.1.2"
         val repo = System.getenv("GITHUB_REPOSITORY") ?: "Yxz12-ye/NoticeGuard"
         buildConfigField("String", "RELEASES", "\"https://github.com/$repo/releases\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -43,6 +43,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.12.4")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     implementation("androidx.compose.foundation:foundation:1.12.0")
+    implementation("androidx.compose.animation:animation:1.12.0")
     implementation("androidx.compose.material:material-icons-core:1.7.8")
     implementation("androidx.datastore:datastore-preferences:1.2.1")
     implementation("androidx.glance:glance-appwidget:1.1.1")

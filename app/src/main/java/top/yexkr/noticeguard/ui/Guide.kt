@@ -12,17 +12,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.Preferences
+import top.yexkr.noticeguard.R
 import top.yexkr.noticeguard.data.*
 import top.yexkr.noticeguard.engine.*
 import top.yexkr.noticeguard.ui.design.*
 
 val titles = listOf("未读守卫", "通知使用权", "发送通知", "后台运行", "准时提醒", "选择与偏好", "测试提醒")
 
-class Access(val context: Context, val prefs: Preferences, apps: List<MonitoredApp>) {
+class Access(val context: Context, val prefs: Preferences, apps: List<MonitoredApp>, val refresh: () -> Unit) {
     private val alerts = context.guard.alerts
     private val manager = alerts.manager
     val pkg = context.packageName
@@ -49,56 +51,88 @@ class Access(val context: Context, val prefs: Preferences, apps: List<MonitoredA
         4 -> exact
         else -> true
     }
-    fun open(intent: Intent) {
-        if (runCatching { context.startActivity(intent) }.isFailure) {
-            Toast.makeText(context, "当前系统不支持直达，请在应用详情中手动设置。", Toast.LENGTH_LONG).show()
-            runCatching { context.startActivity(Intent(SystemSettings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)) }
-        }
+    fun open(intent: Intent): Boolean {
+        if (runCatching { context.startActivity(intent) }.isSuccess) return true
+        val fallback = Intent(SystemSettings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)
+        val opened = runCatching { context.startActivity(fallback) }.isSuccess
+        Toast.makeText(context, if (opened) "无法直接打开，请在应用详情中设置。" else "无法打开设置，请手动前往。",
+            Toast.LENGTH_LONG).show()
+        return opened
     }
-    fun notificationSettings() = open(Intent(SystemSettings.ACTION_APP_NOTIFICATION_SETTINGS)
-        .putExtra(SystemSettings.EXTRA_APP_PACKAGE, pkg))
+
+    fun notificationSettings() {
+        open(Intent(SystemSettings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(SystemSettings.EXTRA_APP_PACKAGE, pkg))
+    }
+}
+
+@Composable private fun BackgroundRows(g: Guard, a: Access) {
+    // HyperOS exposes no reliable readback for these three controls. Keep using the old
+    // preference keys so an upgrade never asks users to complete them a second time.
+    if (a.vendor) {
+        @Composable fun vendorRow(index: Int, icon: Int, title: String, detail: String, intent: Intent) {
+            val key = Settings.background(index)
+            val done = a.prefs[key] == true
+            NgPermission(icon, title, detail, done, manual = true) {
+                if (a.open(intent) && !done) g.submit { settings.put(key, true) }
+            }
+        }
+        vendorRow(0, R.drawable.ic_perm_boot, "后台自启动", "在权限管理中允许未读守卫自启动",
+            Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"))
+        vendorRow(1, R.drawable.ic_perm_battery, "省电策略", "将应用省电策略设为「无限制」",
+            Intent("miui.intent.action.HIDDEN_APPS_CONFIG_ACTIVITY").setPackage("com.miui.powerkeeper")
+                .putExtra("package_name", a.pkg).putExtra("package_label", "未读守卫"))
+        vendorRow(2, R.drawable.ic_perm_lock, "最近任务上锁", "在最近任务中长按应用卡片，点锁形图标",
+            Intent().setClassName("com.miui.home", "com.miui.home.recents.RecentsActivity"))
+    }
+    NgPermission(R.drawable.ic_perm_shield, "忽略电池优化", "减少锁屏后的提醒延迟", a.battery) {
+        a.open(if (a.battery) Intent(SystemSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            else Intent(SystemSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, a.uri))
+    }
 }
 
 @Composable fun PermissionRows(g: Guard, a: Access, i: Int) {
-    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { g.submit() }
-    val status = if (a.ready(i)) "✓ 已开启" else "去开启"
     when (i) {
-        1 -> NgRow("通知使用权 · $status", if (a.listener) "仅存档白名单内的应用" else
-            "允许读取通知副本。HyperOS：设置 → 隐私保护 → 特殊权限设置 → 通知使用权 → 未读守卫。若受限，在应用详情右上角允许受限设置。") {
+        1 -> NgPermission(R.drawable.ic_perm_access, "通知使用权", "读取并保存白名单应用的通知", a.listener) {
             a.open(Intent(SystemSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
         2 -> {
-            NgRow("发送通知 · $status", "关闭后无法显示提醒或常驻计数。") {
-                if (!a.post && Build.VERSION.SDK_INT >= 33) request.launch(Manifest.permission.POST_NOTIFICATIONS)
+            var denied by rememberSaveable { mutableStateOf(false) }
+            val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                denied = !granted
+                a.refresh()
+                g.submit()
+            }
+            NgPermission(R.drawable.ic_perm_bell, "发送通知", "显示新提醒和待确认条数", a.post) {
+                if (!a.post && !denied && Build.VERSION.SDK_INT >= 33) request.launch(Manifest.permission.POST_NOTIFICATIONS)
                 else a.notificationSettings()
             }
-            if (!a.post) NgLink("已拒绝？打开系统通知设置") { a.notificationSettings() }
-        }
-        3 -> {
-            if (a.vendor) {
-                val paths = listOf("自启动" to "应用设置 → 权限管理 → 后台自启动",
-                    "省电策略" to "应用详情 → 省电策略 → 无限制", "最近任务上锁" to "打开最近任务，长按未读守卫卡片，点锁形图标")
-                paths.forEachIndexed { index, (label, detail) ->
-                    val key = Settings.background(index)
-                    val done = a.prefs[key] == true
-                    NgRow("$label · ${if (done) "✓ 已开启" else "去开启"}", detail) {
-                        a.open(when (index) {
-                            0 -> Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")
-                            1 -> Intent("miui.intent.action.HIDDEN_APPS_CONFIG_ACTIVITY").setPackage("com.miui.powerkeeper")
-                                .putExtra("package_name", a.pkg).putExtra("package_label", "未读守卫")
-                            else -> Intent().setClassName("com.miui.home", "com.miui.home.recents.RecentsActivity")
-                        })
-                    }
-                    NgSwitch("我已完成：$label", done) { g.submit { settings.put(key, it) } }
-                }
-            }
-            NgRow("忽略电池优化 · ${if (a.battery) "✓ 已开启" else "去开启"}", "减少锁屏后提醒延迟。") {
-                a.open(if (a.battery) Intent(SystemSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                    else Intent(SystemSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, a.uri))
+            NgExpand(denied && !a.post) {
+                NgLink("打开系统通知设置") { a.notificationSettings() }
             }
         }
-        4 -> NgRow("闹钟与提醒 · $status", if (!a.exact) "提醒可能漂移几分钟。不开启也可使用。" else "允许更准时地提醒你。",
-            if (Build.VERSION.SDK_INT >= 31) ({ a.open(Intent(SystemSettings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, a.uri)) }) else null)
+        3 -> BackgroundRows(g, a)
+        4 -> NgPermission(R.drawable.ic_perm_alarm, "闹钟与提醒", "按设定的间隔准时提醒", a.exact,
+            open = if (Build.VERSION.SDK_INT >= 31) ({ a.open(Intent(SystemSettings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, a.uri)) }) else null)
+    }
+}
+
+@Composable private fun PermissionStep(g: Guard, a: Access, index: Int) {
+    when (index) {
+        1 -> NgPermissionIntro(R.drawable.ic_perm_access, "通知消失，消息仍在",
+            "即使原应用撤回了通知，你仍能在待确认列表里找到它。")
+        2 -> NgPermissionIntro(R.drawable.ic_perm_bell, "在通知栏直接确认",
+            "收到提醒时，点「已读」就能停止这条消息的后续提醒。")
+        3 -> NgPermissionIntro(R.drawable.ic_perm_shield, "锁屏后也能收到提醒",
+            if (a.vendor) "请在系统中逐项设置。前三项打开后自动打勾，无需回来确认。"
+            else "允许未读守卫在后台运行，减少系统省电策略的影响。")
+        4 -> NgPermissionIntro(R.drawable.ic_perm_alarm, "让提醒更准时",
+            if (a.exact) "系统允许未读守卫使用精确闹钟。" else "这项权限可选。跳过后仍会提醒，但可能延迟几分钟。")
+    }
+    NgCard { PermissionRows(g, a, index) }
+    if (index == 1 && !a.listener) {
+        val help = if (a.vendor) "HyperOS：设置 → 隐私保护 → 特殊权限设置 → 通知使用权，选择未读守卫。\n" else ""
+        NgText(help + "如果系统提示设置受限，请在应用详情右上角选择「允许受限设置」。",
+            Modifier.padding(horizontal = 12.dp, vertical = 10.dp), muted = true)
     }
 }
 
@@ -125,7 +159,7 @@ class Access(val context: Context, val prefs: Preferences, apps: List<MonitoredA
                     NgRow("闹钟与振动", "按间隔触发提醒，可选择静默")
                 }
             }
-            in 1..4 -> item { NgCard { PermissionRows(g, access, index) } }
+            in 1..4 -> item { Column { PermissionStep(g, access, index) } }
             5 -> {
                 item { GlobalSettings(g, access.prefs) }
                 whitelist(g, apps, false)

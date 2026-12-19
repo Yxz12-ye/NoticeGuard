@@ -23,7 +23,7 @@ import top.yukonga.miuix.kmp.window.WindowDialog
 
 @Composable
 fun NgPage(title: String, back: (() -> Unit)? = null, action: @Composable () -> Unit = {},
-           bottom: @Composable () -> Unit = {}, content: LazyListScope.() -> Unit) {
+           bottom: @Composable () -> Unit = {}, listState: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit) {
     val scroll = MiuixScrollBehavior()
     Scaffold(topBar = {
         TopAppBar(title, scrollBehavior = scroll, navigationIcon = {
@@ -31,7 +31,7 @@ fun NgPage(title: String, back: (() -> Unit)? = null, action: @Composable () -> 
         }, actions = { action() })
     }, bottomBar = bottom) { padding ->
         LazyColumn(Modifier.fillMaxSize().nestedScroll(scroll.nestedScrollConnection).padding(padding).imePadding(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            state = listState, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
 }

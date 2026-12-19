@@ -70,12 +70,12 @@ private fun policyText(p: Policy?) = when (p) {
     NgCard {
         NgChoice("提醒间隔", o.minutes, intervals, { "$it 分钟" }) { g.set(Settings.interval, it) }
         NgChoice("提醒行为", o.delivery, Delivery.entries, ::deliveryText) { g.set(Settings.delivery, it.name) }
-        if (o.delivery != Delivery.SUMMARY) {
+        NgExpand(o.delivery != Delivery.SUMMARY) {
             NgChoice("提醒效果", o.mode, Mode.entries, ::modeText) { g.set(Settings.mode, it.name) }
         }
         NgSwitch("逐次延长间隔", o.backoff, "每次翻倍，最长 30 分钟") { g.set(Settings.backoff, it) }
         NgSwitch("免打扰时段", o.quiet, "只更新常驻通知，起止相同则不静音") { g.set(Settings.quiet, it) }
-        if (o.quiet) {
+        NgExpand(o.quiet) {
             NgRow("从 ${time(o.start)} 开始") { pick(o.start, Settings.start) }
             NgRow("到 ${time(o.end)} 结束") { pick(o.end, Settings.end) }
             NgSwitch("允许关键联系人穿透", o.passImportant) { g.set(Settings.pass, it) }
@@ -114,6 +114,12 @@ private fun policyText(p: Policy?) = when (p) {
             NgHeading("权限体检")
             NgCard {
                 (1..4).forEach { PermissionRows(g, access, it) }
+            }
+            if (access.vendor) NgText("自启动、省电策略和最近任务上锁在打开设置页后自动打勾，点按可重新设置。",
+                Modifier.padding(horizontal = 12.dp, vertical = 10.dp), muted = true)
+        }
+        item {
+            NgCard {
                 NgRow("通知渠道", if (access.weak.isEmpty()) "渠道重要性正常" else "请检查提醒渠道", access::notificationSettings)
                 NgRow("最近监听事件") { open("events") }
                 NgRow("重新运行引导", click = guide)
@@ -171,7 +177,7 @@ fun LazyListScope.whitelist(g: Guard, apps: List<MonitoredApp>, detailed: Boolea
             }
             if (detailed) {
                 NgLink(if (expanded) "收起" else "独立设置") { expanded = !expanded }
-                if (expanded) AppOverrides(g, app)
+                NgExpand(expanded) { AppOverrides(g, app) }
             }
         }
     }
@@ -186,7 +192,7 @@ fun LazyListScope.whitelist(g: Guard, apps: List<MonitoredApp>, detailed: Boolea
     }
     NgChoice("间隔", app.minutes, listOf(null) + intervals, { if (it == null) "跟随全局" else "$it 分钟" }) { g.save(app.copy(minutes = it)) }
     NgChoice("提醒行为", app.delivery, listOf(null) + Delivery.entries, ::deliveryText) { g.save(app.copy(delivery = it)) }
-    if (app.delivery != Delivery.SUMMARY) {
+    NgExpand(app.delivery != Delivery.SUMMARY) {
         NgChoice("提醒效果", app.mode, listOf(null) + Mode.entries, ::modeText) { g.save(app.copy(mode = it)) }
     }
     NgSwitch("穿透免打扰", app.bypass) { g.save(app.copy(bypass = it)) }
