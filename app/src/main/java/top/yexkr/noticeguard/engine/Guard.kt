@@ -16,7 +16,7 @@ val Context.guard get() = applicationContext as Guard
 
 class Guard : Application() {
     private val db by lazy { Room.databaseBuilder(this, GuardDb::class.java, "guard.db")
-        .addMigrations(GuardDb.upgrade).build() }
+        .addMigrations(GuardDb.upgrade, GuardDb.reminderOptions).build() }
     val dao get() = db.dao()
     val settings by lazy { Settings(this) }
     val alerts by lazy { Alerts(this) }
@@ -50,7 +50,7 @@ class Guard : Application() {
         val old = if (fresh.mergedUnknown) dao.unknown(n.pkg) else previous?.let { dao.record(it.recordId) }
         // A retried self-test must traverse the delivery path again, even with the same system key.
         val record = if (n.test && old?.test == true && old.state == State.REMINDING)
-            fresh.copy(id = old.id) else combineRecord(old, fresh)
+            fresh.copy(id = old.id, notificationId = old.notificationId) else combineRecord(old, fresh)
         db.withTransaction {
             val id = if (record.id == 0L) dao.insert(record) else record.id.also { dao.update(record) }
             dao.link(Origin(n.key, id, n.time))
@@ -76,7 +76,7 @@ class Guard : Application() {
             logEvent(pkg, reason, next.name)
         }
         if (next != r.state) {
-            alerts.cancel(r.id)
+            alerts.cancel(r)
             reconcile()
         }
     }
@@ -93,7 +93,7 @@ class Guard : Application() {
     suspend fun ack(ids: Set<Long>?, source: Source) {
         val targets = dao.active().filter { ids == null || it.id in ids }
         db.withTransaction { targets.forEach { mark(it, source) } }
-        targets.forEach { alerts.cancel(it.id) }
+        targets.forEach(alerts::cancel)
         if (targets.any { it.test && it.remindCount > 0 }) settings.step(6, Step.DONE)
         reconcile()
     }
@@ -105,7 +105,7 @@ class Guard : Application() {
                 pkg = r.appPkg, pattern = if (entireApp) r.appPkg else r.conversation))
             targets.forEach { dao.update(it.copy(state = State.EXPIRED, nextRemindAt = null)) }
         }
-        targets.forEach { alerts.cancel(it.id) }
+        targets.forEach(alerts::cancel)
         reconcile()
     }
 
@@ -123,17 +123,20 @@ class Guard : Application() {
             val capped = o.maximum > 0 && r.remindCount >= o.maximum
             if ((expiry != null && now >= expiry) || (capped && (next == null || next <= now))) {
                 dao.update(r.copy(state = State.EXPIRED, nextRemindAt = null))
-                alerts.cancel(r.id)
+                alerts.cancel(r)
                 continue
             }
-            if (!r.test && (next == null || o.mode == Mode.SILENT)) alerts.cancel(r.id)
+            val delivery = if (r.test) Delivery.NEW else app?.delivery ?: o.delivery
+            val mode = if (r.test) Mode.VIBRATE else app?.mode ?: o.mode
+            if (!r.test && (next == null || delivery == Delivery.SUMMARY)) alerts.cancel(r)
             var updated = r.copy(nextRemindAt = next)
             if (next != null && next <= now) {
-                val delivered = if (!r.test && o.mode == Mode.SILENT) alerts.allowed()
-                    else alerts.remind(r, app, if (r.test) Mode.VIBRATE else o.mode)
+                val notificationId = if (delivery == Delivery.SUMMARY) r.notificationId
+                    else alerts.remind(r, app, mode, delivery)
+                val delivered = if (delivery == Delivery.SUMMARY) alerts.allowed() else notificationId != null
                 if (delivered) {
                     val sent = r.copy(state = if (r.state == State.SWIPED) State.SWIPED else State.REMINDING,
-                        lastRemindAt = now, remindCount = r.remindCount + 1)
+                        notificationId = notificationId, lastRemindAt = now, remindCount = r.remindCount + 1)
                     updated = sent.copy(nextRemindAt = due(sent, app, o, now))
                 } else updated = r.copy(nextRemindAt = null) // resume on permission change; no busy loop
             }

@@ -36,6 +36,21 @@ private fun <T> Guard.set(key: Preferences.Key<T>, value: T) = submit {
     settings.step(5, Step.DONE)
     reconcile()
 }
+private fun deliveryText(d: Delivery?) = when (d) {
+    Delivery.NEW -> "每次发送新通知"
+    Delivery.UPDATE -> "更新已有通知"
+    Delivery.SUMMARY -> "仅更新常驻通知"
+    null -> "跟随全局"
+}
+
+private fun modeText(m: Mode?) = when (m) {
+    Mode.SOUND -> "声音和振动"
+    Mode.SOUND_ONLY -> "仅声音"
+    Mode.VIBRATE -> "仅振动"
+    Mode.SILENT -> "静默"
+    null -> "跟随全局"
+}
+
 private fun policyText(p: Policy?) = when (p) {
     Policy.TITLE -> "A · 用标题或群名，不匹配联系人"
     Policy.MERGE -> "B · 每个应用合并为一条未知发送人"
@@ -54,7 +69,10 @@ private fun policyText(p: Policy?) = when (p) {
     NgHeading("提醒偏好")
     NgCard {
         NgChoice("提醒间隔", o.minutes, intervals, { "$it 分钟" }) { g.set(Settings.interval, it) }
-        NgChoice("提醒方式", o.mode, Mode.entries, { listOf("声音和振动", "仅振动", "仅静默更新常驻通知")[it.ordinal] }) { g.set(Settings.mode, it.name) }
+        NgChoice("提醒行为", o.delivery, Delivery.entries, ::deliveryText) { g.set(Settings.delivery, it.name) }
+        if (o.delivery != Delivery.SUMMARY) {
+            NgChoice("提醒效果", o.mode, Mode.entries, ::modeText) { g.set(Settings.mode, it.name) }
+        }
         NgSwitch("逐次延长间隔", o.backoff, "每次翻倍，最长 30 分钟") { g.set(Settings.backoff, it) }
         NgSwitch("免打扰时段", o.quiet, "只更新常驻通知，起止相同则不静音") { g.set(Settings.quiet, it) }
         if (o.quiet) {
@@ -167,6 +185,10 @@ fun LazyListScope.whitelist(g: Guard, apps: List<MonitoredApp>, detailed: Boolea
         }
     }
     NgChoice("间隔", app.minutes, listOf(null) + intervals, { if (it == null) "跟随全局" else "$it 分钟" }) { g.save(app.copy(minutes = it)) }
+    NgChoice("提醒行为", app.delivery, listOf(null) + Delivery.entries, ::deliveryText) { g.save(app.copy(delivery = it)) }
+    if (app.delivery != Delivery.SUMMARY) {
+        NgChoice("提醒效果", app.mode, listOf(null) + Mode.entries, ::modeText) { g.save(app.copy(mode = it)) }
+    }
     NgSwitch("穿透免打扰", app.bypass) { g.save(app.copy(bypass = it)) }
     NgChoice("识别不到发送人时", app.policy, listOf(null) + Policy.entries, ::policyText) { g.save(app.copy(policy = it)) }
     NgChoice("振动模式", app.vibration, listOf(0, 1, 2), { listOf("默认", "短振两次", "长振")[it] }) { g.save(app.copy(vibration = it)) }

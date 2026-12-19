@@ -33,12 +33,14 @@ class Access(val context: Context, val prefs: Preferences, apps: List<MonitoredA
     val battery = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(pkg)
     val exact = alerts.exact()
     val weak = buildList {
-        val mode = Settings.options(prefs).mode
-        add(alerts.channel(null, Mode.SILENT))
-        add(alerts.channel(null, mode))
-        apps.filter { it.enabled }.forEach { add(alerts.channel(it, mode)) }
+        val o = Settings.options(prefs)
+        add(STATUS)
+        if (o.delivery != Delivery.SUMMARY) add(alerts.channel(null, o.mode))
+        apps.filter { it.enabled && (it.delivery ?: o.delivery) != Delivery.SUMMARY }
+            .forEach { add(alerts.channel(it, it.mode ?: o.mode)) }
     }.distinct().mapNotNull(manager::getNotificationChannel).filter {
-        it.importance < if (it.id == "status") NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_DEFAULT
+        val silent = it.id == STATUS || it.id == Mode.SILENT.name
+        it.importance < if (silent) NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_DEFAULT
     }
     fun ready(i: Int) = when (i) {
         1 -> listener

@@ -9,13 +9,15 @@ import android.os.Build
 import android.provider.Settings
 import top.yexkr.noticeguard.MainActivity
 import top.yexkr.noticeguard.R
+import top.yexkr.noticeguard.data.Delivery
 import top.yexkr.noticeguard.data.Mode
 import top.yexkr.noticeguard.data.MonitoredApp
 import top.yexkr.noticeguard.data.Record
 
-private const val STATUS = "status"
+internal const val STATUS = "status"
 private const val SAMPLE = 3
-private const val REMINDER = 4
+// Existing installs used ID 4 for every reminder, with the database row ID as tag.
+private const val LEGACY_REMINDER = 4
 private const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 const val SUMMARY = 1
 const val READ = "top.yexkr.noticeguard.READ"
@@ -44,20 +46,27 @@ class Alerts(private val context: Context) {
     }
 
     fun channel(app: MonitoredApp?, mode: Mode): String {
-        if (mode == Mode.SILENT) return STATUS
-        val custom = app != null && (app.sound != null || app.vibration != 0)
+        val audible = mode == Mode.SOUND || mode == Mode.SOUND_ONLY
+        val vibrate = mode == Mode.SOUND || mode == Mode.VIBRATE
+        val custom = app != null && ((audible && app.sound != null) || (vibrate && app.vibration != 0))
         val id = if (custom) "$mode.${app.pkg}.${app.sound.hashCode()}.${app.vibration}" else mode.name
         if (manager.getNotificationChannel(id) != null) return id
-        val name = (if (custom) app.label + " · " else "") + if (mode == Mode.SOUND) "声音和振动" else "仅振动"
-        val c = NotificationChannel(id, name, NotificationManager.IMPORTANCE_HIGH)
-        val sound = if (mode == Mode.SOUND) app?.sound?.let(Uri::parse) ?: Settings.System.DEFAULT_NOTIFICATION_URI else null
+        val name = (if (custom) app.label + " · " else "") + when (mode) {
+            Mode.SOUND -> "声音和振动"
+            Mode.SOUND_ONLY -> "仅声音"
+            Mode.VIBRATE -> "仅振动"
+            Mode.SILENT -> "静默消息"
+        }
+        val importance = if (mode == Mode.SILENT) NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_HIGH
+        val c = NotificationChannel(id, name, importance)
+        val sound = if (audible) app?.sound?.let(Uri::parse) ?: Settings.System.DEFAULT_NOTIFICATION_URI else null
         c.setSound(sound, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build())
-        c.vibrationPattern = when (app?.vibration) {
+        if (vibrate) c.vibrationPattern = when (app?.vibration) {
             1 -> longArrayOf(0, 120, 100, 120)
             2 -> longArrayOf(0, 650)
             else -> longArrayOf(0, 300)
         }
-        c.enableVibration(true)
+        c.enableVibration(vibrate)
         manager.createNotificationChannel(c)
         return id
     }
@@ -88,13 +97,25 @@ class Alerts(private val context: Context) {
         .setContentText("未读守卫正在检查监听与提醒").setTimeoutAfter(60_000).build())
     fun isSample(id: Int, tag: String?) = id == SAMPLE && tag == null
     fun cancelSample() = manager.cancel(SAMPLE)
-    fun cancel(id: Long) = manager.cancel(id.toString(), REMINDER)
+    fun cancel(r: Record) = manager.cancel(r.id.toString(), r.notificationId ?: LEGACY_REMINDER)
 
-    fun remind(r: Record, app: MonitoredApp?, mode: Mode): Boolean = post(r.id.toString(), REMINDER,
-        builder(channel(app, mode)).setContentTitle("${r.appLabel} · ${r.name.take(100)}")
+    /** Each row has its own tag. Keep the last system ID across app restarts and mode changes. */
+    fun remind(r: Record, app: MonitoredApp?, mode: Mode, delivery: Delivery): Int? {
+        val previous = r.notificationId ?: LEGACY_REMINDER
+        val id = when (delivery) {
+            Delivery.NEW -> previous + 1
+            Delivery.UPDATE -> previous
+            Delivery.SUMMARY -> return null
+        }
+        val message = builder(channel(app, mode)).setContentTitle("${r.appLabel} · ${r.name.take(100)}")
             .setContentText(if (r.test) "请点下方的「已读」完成测试" else r.body.takeLast(300))
             .setNumber(r.msgCount).addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?,
-                "已读", broadcast(READ, r.id)).build()).build())
+                "已读", broadcast(READ, r.id)).build()).build()
+        // Only retire the previous reminder after the new post succeeds. Never touch the source.
+        if (!post(r.id.toString(), id, message)) return null
+        if (previous != id) cancel(r)
+        return id
+    }
 
     fun ongoing(count: Int): Notification = builder(STATUS).setOngoing(true).setOnlyAlertOnce(true)
         .setContentTitle("$count 条待确认").setContentText("未读守卫 · 打开查看消息")

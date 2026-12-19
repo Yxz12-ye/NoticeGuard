@@ -12,7 +12,8 @@ val intervals = listOf(1, 3, 5, 10, 15, 20, 30)
 data class Options(
     val minutes: Int = 5, val backoff: Boolean = false, val quiet: Boolean = true,
     val start: Int = 23 * 60, val end: Int = 7 * 60, val passImportant: Boolean = false,
-    val mode: Mode = Mode.SOUND, val maximum: Int = 12, val timeout: Boolean = true,
+    val delivery: Delivery = Delivery.NEW, val mode: Mode = Mode.SOUND,
+    val maximum: Int = 12, val timeout: Boolean = true,
     val retention: Int = 30, val swipe: Boolean = false, val policy: Policy = Policy.TITLE,
 )
 
@@ -102,5 +103,6 @@ fun combineRecord(old: Record?, fresh: Record): Record {
         old.mergedUnknown != fresh.mergedUnknown || (!fresh.mergedUnknown && old.notifyKey != fresh.notifyKey)) return fresh
     return fresh.copy(id = old.id, postAt = old.postAt, msgCount = old.msgCount + 1,
         body = (old.body + "\n" + fresh.body).takeLast(65536), lastRemindAt = old.lastRemindAt,
-        remindCount = old.remindCount, state = if (old.remindCount > 0) State.REMINDING else State.PENDING)
+        notificationId = old.notificationId, remindCount = old.remindCount,
+        state = if (old.remindCount > 0) State.REMINDING else State.PENDING)
 }

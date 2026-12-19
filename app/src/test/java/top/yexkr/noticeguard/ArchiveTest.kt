@@ -78,4 +78,77 @@ class ArchiveTest {
         g.ack(setOf(r.id), Source.NOTIF_ACTION)
         assertEquals(Step.DONE, Settings.steps(g.settings.data.first())[6])
     }
+
+    @Test fun freshIdsReplaceOnlyThePreviousRoundAndReadClearsTheLatest() = runBlocking {
+        val g = InstrumentationRegistry.getInstrumentation().targetContext.guard
+        val app = MonitoredApp("sample.app", "测试应用", enabled = true)
+        g.dao.save(app)
+        g.settings.put(Settings.quiet, false)
+        val time = System.currentTimeMillis() - 6 * MINUTE
+        val n = Incoming(app.pkg, app.label, "first", time, "新消息", "内容", person = "小周")
+        g.posted(n)
+        val r = g.dao.active().single()
+        fun notifications() = g.alerts.manager.activeNotifications.filter { it.tag == r.id.toString() }
+        val first = notifications().single()
+        assertEquals(r.notificationId, first.id)
+        g.posted(n.copy(key = "another", person = "小李"))
+        val other = g.dao.active().single { it.id != r.id }
+        g.removed(n.pkg, n.key, time, 8)
+        g.posted(n.copy(time = time + 1000, text = "追加内容"))
+        assertEquals(first.id, notifications().single().id)
+        val updated = g.dao.record(r.id)!!
+        assertEquals(first.id, updated.notificationId)
+        g.dao.update(updated.copy(lastRemindAt = time))
+        g.reconcile()
+        val second = notifications().single()
+        assertNotEquals(first.id, second.id)
+        assertEquals("已读", second.notification.actions.single().title.toString())
+        assertEquals(2, g.dao.record(r.id)!!.remindCount)
+        g.alerts.manager.cancel(second.tag, second.id)
+        assertEquals(State.REMINDING, g.dao.record(r.id)!!.state)
+        g.dao.update(g.dao.record(r.id)!!.copy(lastRemindAt = time))
+        g.reconcile()
+        assertNotEquals(second.id, notifications().single().id)
+        g.ack(setOf(r.id), Source.NOTIF_ACTION)
+        assertTrue(notifications().isEmpty())
+        assertTrue(g.alerts.manager.activeNotifications.any { it.tag == other.id.toString() })
+        g.ack(null, Source.APP_LIST)
+        assertTrue(g.alerts.manager.activeNotifications.none { it.tag != null })
+    }
+
+    @Test fun legacySilenceAndPerAppOverrides() = runBlocking {
+        val g = InstrumentationRegistry.getInstrumentation().targetContext.guard
+        val app = MonitoredApp("sample.app", "测试应用", enabled = true)
+        val time = System.currentTimeMillis() - 6 * MINUTE
+        g.settings.put(Settings.quiet, false)
+        g.settings.put(androidx.datastore.preferences.core.stringPreferencesKey("mode"), "SILENT")
+        g.dao.save(app)
+        g.posted(Incoming(app.pkg, app.label, "test", time, "新消息", "内容", person = "小周"))
+        val r = g.dao.active().single()
+        fun posted() = g.alerts.manager.activeNotifications.filter { it.tag == r.id.toString() }
+        assertTrue(posted().isEmpty())
+        suspend fun tick() {
+            g.dao.update(g.dao.record(r.id)!!.copy(lastRemindAt = time))
+            g.reconcile()
+        }
+        g.dao.save(app.copy(delivery = Delivery.NEW, mode = Mode.SOUND_ONLY))
+        tick()
+        val id = posted().single().id
+        val channel = g.alerts.manager.getNotificationChannel(posted().single().notification.channelId)
+        assertNotNull(channel.sound)
+        assertFalse(channel.shouldVibrate())
+        g.dao.save(app.copy(delivery = Delivery.UPDATE))
+        tick()
+        assertEquals(id, posted().single().id)
+        g.dao.save(app)
+        g.reconcile()
+        assertTrue(posted().isEmpty())
+        g.settings.put(Settings.delivery, Delivery.NEW.name)
+        tick()
+        val silent = posted().single()
+        assertNotEquals(id, silent.id)
+        val silentChannel = g.alerts.manager.getNotificationChannel(silent.notification.channelId)
+        assertNull(silentChannel.sound)
+        assertFalse(silentChannel.shouldVibrate())
+    }
 }

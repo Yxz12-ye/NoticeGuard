@@ -38,11 +38,13 @@ class SchemaTest {
             db.execSQL("INSERT INTO MonitoredApp(pkg,label,enabled,bypass,vibration) VALUES('a.b','测试',1,0,0)")
             db.version = 1
         }
-        val upgraded = Room.databaseBuilder(context, GuardDb::class.java, name).addMigrations(GuardDb.upgrade).build()
+        val upgraded = Room.databaseBuilder(context, GuardDb::class.java, name).addMigrations(GuardDb.upgrade, GuardDb.reminderOptions).build()
         try {
             val app = upgraded.dao().app("a.b")!!
             assertTrue(app.enabled)
             assertNull(app.policy)
+            assertNull(app.delivery)
+            assertNull(app.mode)
         } finally {
             upgraded.close()
         }

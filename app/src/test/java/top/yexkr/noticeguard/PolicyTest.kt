@@ -114,4 +114,9 @@ class PolicyTest {
         assertEquals(epoch(23, 0), due(r.copy(important = true), app, o.copy(passImportant = true), r.postAt))
         assertNull(due(r.copy(state = State.ACKED), app, o, r.postAt))
     }
+    @Test fun silentEffectDoesNotDisableNewNotifications() {
+        val prefs = androidx.datastore.preferences.core.preferencesOf(Settings.mode to Mode.SILENT.name)
+        assertEquals(Delivery.NEW, Settings.options(prefs).delivery)
+        assertEquals(Mode.SILENT, Settings.options(prefs).mode)
+    }
 }

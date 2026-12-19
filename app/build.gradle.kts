@@ -11,8 +11,8 @@ android {
         applicationId = "top.yexkr.noticeguard"
         minSdk = 29
         targetSdk = 37
-        versionCode = 26121901
-        versionName = "1.1.0"
+        versionCode = 26121902
+        versionName = "1.1.1"
         val repo = System.getenv("GITHUB_REPOSITORY") ?: "Yxz12-ye/NoticeGuard"
         buildConfigField("String", "RELEASES", "\"https://github.com/$repo/releases\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

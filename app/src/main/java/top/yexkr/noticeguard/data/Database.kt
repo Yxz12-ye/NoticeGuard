@@ -6,7 +6,8 @@ import kotlinx.coroutines.flow.Flow
 enum class State { PENDING, REMINDING, SWIPED, ACKED, EXPIRED }
 enum class Source { NOTIF_ACTION, APP_LIST, WIDGET, OTHER }
 enum class Policy { TITLE, MERGE, ARCHIVE, DROP }
-enum class Mode { SOUND, VIBRATE, SILENT }
+enum class Delivery { NEW, UPDATE, SUMMARY }
+enum class Mode { SOUND, VIBRATE, SOUND_ONLY, SILENT }
 enum class Kind { CONTACT, INCLUDE, EXCLUDE, IGNORE_APP, IGNORE_CONVERSATION }
 
 @Entity
@@ -14,6 +15,7 @@ data class MonitoredApp(
     @PrimaryKey val pkg: String, val label: String, val enabled: Boolean = false,
     val minutes: Int? = null, val bypass: Boolean = false, val sound: String? = null,
     val policy: Policy? = null, val vibration: Int = 0, val enabledAt: Long? = null,
+    val delivery: Delivery? = null, val mode: Mode? = null,
 )
 
 @Entity(indices = [Index("appPkg", "state"), Index("state", "nextRemindAt"), Index("notifyKey")])
@@ -25,6 +27,7 @@ data class Record(
     val msgCount: Int = 1, val postAt: Long, val updatedAt: Long = postAt,
     val state: State = State.PENDING, val ackAt: Long? = null, val ackSource: Source? = null,
     val remindCount: Int = 0, val lastRemindAt: Long? = null, val nextRemindAt: Long? = null,
+    val notificationId: Int? = null,
     val important: Boolean = false, val mergedUnknown: Boolean = false, val test: Boolean = false,
 ) {
     val name get() = alias ?: sender ?: title.ifBlank { "未知发送人" }
@@ -87,12 +90,19 @@ interface GuardDao {
     @Query("SELECT * FROM Event ORDER BY id DESC LIMIT 50") fun events(): Flow<List<Event>>
 }
 
-@Database(entities = [MonitoredApp::class, Record::class, Origin::class, Search::class, Rule::class, Event::class], version = 2)
+@Database(entities = [MonitoredApp::class, Record::class, Origin::class, Search::class, Rule::class, Event::class], version = 3)
 abstract class GuardDb : RoomDatabase() {
     companion object {
         val upgrade = object : androidx.room.migration.Migration(1, 2) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE MonitoredApp ADD COLUMN policy TEXT")
+            }
+        }
+        val reminderOptions = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE MonitoredApp ADD COLUMN delivery TEXT")
+                db.execSQL("ALTER TABLE MonitoredApp ADD COLUMN mode TEXT")
+                db.execSQL("ALTER TABLE Record ADD COLUMN notificationId INTEGER")
             }
         }
     }
