@@ -63,16 +63,17 @@ class MainActivity : ComponentActivity() {
         }
         BackHandler(step >= 0 || page.isNotEmpty() || tab != 0) {
             when {
+                page.isNotEmpty() -> page = ""
                 step > 0 -> step--
                 step == 0 -> leave()
-                page.isNotEmpty() -> page = ""
                 else -> tab = 0
             }
         }
         val target = Screen(tab, page, step)
-        NgScreens(target) { shown ->
-            val nav: @Composable () -> Unit = { NgNav(shown.tab) { tab = it } }
+        val selection = remember(target) { mutableStateOf(setOf<Long>()) }
+        NgScreens(target, selection.value.isNotEmpty(), { tab = it }) { shown ->
             when {
+                shown.page == "apps" -> AppList(g, apps, access, revision) { page = "" }
                 shown.step >= 0 -> Guide(g, access, apps, shown.step, steps, { if (step == shown.step) step-- }, { skip ->
                     val current = shown.step
                     if (step == current) {
@@ -81,14 +82,13 @@ class MainActivity : ComponentActivity() {
                         g.submit { settings.step(current, newState) }
                         if (current == 6) leave() else step = current + 1
                     }
-                }, { step = 1 })
-                shown.page == "apps" -> AppList(g, apps) { page = "" }
+                }, { step = 1 }, { page = "apps" })
                 shown.page == "rules" -> Rules(g, apps) { page = "" }
                 shown.page == "events" -> Events(g) { page = "" }
-                shown.tab == 0 -> Inbox(g, pending, apps, missing, nav,
+                shown.tab == 0 -> Inbox(g, pending, apps, missing, selection,
                     { missing.firstOrNull()?.let { step = it } }, { page = "apps" })
-                shown.tab == 1 -> History(g, apps, nav, active = shown == target)
-                else -> PreferencesPage(g, access, nav, { page = it }, { step = 0 })
+                shown.tab == 1 -> History(g, apps, active = shown == target)
+                else -> PreferencesPage(g, access, { page = it }, { step = 0 })
             }
         }
     }

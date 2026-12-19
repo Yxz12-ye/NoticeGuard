@@ -60,14 +60,11 @@ class Listener : NotificationListenerService() {
         guard.submit {
             val pkg = sbn.packageName
             val app = dao.app(pkg)
+            if (!own && app?.enabled != true) return@submit // Do not inspect unselected apps.
             val label = app?.label?.takeUnless { it == pkg } ?: runCatching {
                 packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
             }.getOrDefault(pkg)
             if (app != null && app.label != label) dao.save(app.copy(label = label))
-            if (!own && app?.enabled != true) {
-                if (app == null) dao.save(top.yexkr.noticeguard.data.MonitoredApp(pkg, label))
-                return@submit // Don't even read the extras for unmonitored apps.
-            }
             val n = sbn.notification
             val extras = n.extras
             fun field(key: String) = extras.getCharSequence(key)?.toString().orEmpty().take(8192)

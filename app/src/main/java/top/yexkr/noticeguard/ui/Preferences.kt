@@ -89,9 +89,9 @@ private fun policyText(p: Policy?) = when (p) {
     }
 }
 
-@Composable fun PreferencesPage(g: Guard, access: Access, nav: @Composable () -> Unit,
+@Composable fun PreferencesPage(g: Guard, access: Access,
                                 open: (String) -> Unit, guide: () -> Unit) {
-    NgPage("设置", bottom = nav) {
+    NgPage("设置") {
         if (!access.listener || !access.post || !access.exact || access.weak.isNotEmpty()) item {
             NgCard {
                 if (!access.listener) Warning("通知使用权已关闭，无法存档") { access.open(Intent(SystemSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
@@ -106,7 +106,7 @@ private fun policyText(p: Policy?) = when (p) {
             }
         }
         item { NgCard {
-            NgRow("应用白名单", "选择应用、独立间隔、铃声与振动") { open("apps") }
+            NgRow("应用白名单", "从已安装应用中选择，单独设置提醒") { open("apps") }
             NgRow("联系人与规则", "别名、关键词、忽略列表") { open("rules") }
         } }
         item { GlobalSettings(g, access.prefs) }
@@ -142,48 +142,7 @@ private fun policyText(p: Policy?) = when (p) {
     }
 }
 
-@Composable fun AppList(g: Guard, apps: List<MonitoredApp>, back: () -> Unit) {
-    NgPage("应用白名单", back) { whitelist(g, apps, true) }
-}
-
-fun LazyListScope.whitelist(g: Guard, apps: List<MonitoredApp>, detailed: Boolean) {
-    item {
-        var pkg by rememberSaveable { mutableStateOf("") }
-        NgHeading("白名单 · 已启用 ${apps.count { it.enabled }} 个")
-        NgCard {
-            NgRow("只显示发过通知的应用", "微信和 QQ 出现后会置顶。也可输入包名直接启用。")
-            Row(Modifier.padding(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { NgField("例如 com.tencent.mm", pkg) { pkg = it.trim() } }
-                NgLink("添加") {
-                    if (pkg.matches(Regex("[A-Za-z][\\w]*(\\.[A-Za-z][\\w]*)+")) && pkg != g.packageName) {
-                        val name = pkg
-                        g.submit {
-                            val app = dao.app(name) ?: MonitoredApp(name, name)
-                            if (!app.enabled) dao.save(app.copy(enabled = true, enabledAt = System.currentTimeMillis()))
-                            settings.step(5, Step.DONE)
-                            reconcile()
-                        }
-                        pkg = ""
-                    } else Toast.makeText(g, "请输入其他应用的完整包名", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
-    items(apps, key = { it.pkg }) { app ->
-        var expanded by rememberSaveable { mutableStateOf(false) }
-        NgCard {
-            NgSwitch(app.label + if (app.pkg in chatApps) " · 推荐" else "", app.enabled, app.pkg) {
-                g.save(app.copy(enabled = it, enabledAt = if (it) System.currentTimeMillis() else null))
-            }
-            if (detailed) {
-                NgLink(if (expanded) "收起" else "独立设置") { expanded = !expanded }
-                NgExpand(expanded) { AppOverrides(g, app) }
-            }
-        }
-    }
-}
-
-@Composable private fun AppOverrides(g: Guard, app: MonitoredApp) {
+@Composable internal fun AppOverrides(g: Guard, app: MonitoredApp) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             val uri = result.data?.let { IntentCompat.getParcelableExtra(it, RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java) }

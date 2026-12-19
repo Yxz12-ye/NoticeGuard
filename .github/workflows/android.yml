@@ -26,7 +26,9 @@ jobs:
         run: |
           cd app/build/outputs/apk/release
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions app-release-unsigned.apk | tee permissions.txt
-          if grep -Eq 'android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|QUERY_ALL_PACKAGES|USE_BIOMETRIC|USE_FINGERPRINT)' permissions.txt; then exit 1; fi
+          if grep -Eq 'android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|USE_BIOMETRIC|USE_FINGERPRINT)' permissions.txt; then exit 1; fi
+          grep -Fq "'android.permission.QUERY_ALL_PACKAGES'" permissions.txt
+          grep -Fq "'com.android.permission.GET_INSTALLED_APPS'" permissions.txt
           code=$(jq -r '.elements[0].versionCode' output-metadata.json)
           [[ "$code" =~ ^[0-9]{8}$ ]]
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then

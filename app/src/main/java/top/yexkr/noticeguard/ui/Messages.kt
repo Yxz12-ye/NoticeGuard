@@ -30,9 +30,9 @@ import java.time.*
 import java.time.format.DateTimeFormatter
 
 @Composable fun Inbox(g: Guard, pending: List<Record>, apps: List<MonitoredApp>, missing: List<Int>,
-                      nav: @Composable () -> Unit, fix: () -> Unit, whitelist: () -> Unit) {
+                      selection: MutableState<Set<Long>>, fix: () -> Unit, whitelist: () -> Unit) {
     var grouped by rememberSaveable { mutableStateOf(false) }
-    var selected by remember { mutableStateOf(setOf<Long>()) }
+    var selected by selection
     var confirm by remember { mutableStateOf(false) }
     val ids = pending.map { it.id }.toSet()
     LaunchedEffect(ids) { selected = selected.intersect(ids) }
@@ -48,7 +48,7 @@ import java.time.format.DateTimeFormatter
         if (selected.isNotEmpty()) NgLink("取消") { selected = emptySet() }
         else if (pending.isNotEmpty()) NgLink("全部已读") { confirm = true }
     }, bottom = {
-        if (selected.isEmpty()) nav() else Row(Modifier.navigationBarsPadding().padding(16.dp)) {
+        if (selected.isNotEmpty()) Row(Modifier.navigationBarsPadding().padding(16.dp)) {
             NgLink("全选") { selected = ids }
             NgButton("已读 (${selected.size})", Modifier.weight(1f)) { ack(selected) }
         }
@@ -74,17 +74,21 @@ import java.time.format.DateTimeFormatter
     }
 }
 
+@Composable internal fun AppIcon(g: Guard, pkg: String, label: String) {
+    val icon by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, pkg) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { g.packageManager.getApplicationIcon(pkg).toBitmap(96, 96).asImageBitmap() }.getOrNull()
+        }
+    }
+    icon?.let { Image(it, null, Modifier.size(34.dp)) } ?: NgMonogram(label)
+}
+
 private val stamp = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
 @Composable private fun MessageCard(g: Guard, r: Record, checked: Boolean = false, toggle: () -> Unit = {},
                                     selecting: Boolean = false, read: (() -> Unit)? = null) {
     var expanded by remember { mutableStateOf(false) }
     var ignore by remember { mutableStateOf<Boolean?>(null) }
-    val icon by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, r.appPkg) {
-        value = withContext(Dispatchers.IO) {
-            runCatching { g.packageManager.getApplicationIcon(r.appPkg).toBitmap(96, 96).asImageBitmap() }.getOrNull()
-        }
-    }
     ignore?.let { all ->
         NgConfirm(if (all) "永久忽略 ${r.appLabel}？" else "忽略此会话并归档？", { ignore = null }) {
             ignore = null
@@ -103,7 +107,7 @@ private val stamp = DateTimeFormatter.ofPattern("MM-dd HH:mm")
         }, onLongClick = if (read != null) toggle else null).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                icon?.let { Image(it, null, Modifier.size(34.dp)) } ?: NgMonogram(r.appLabel)
+                AppIcon(g, r.appPkg, r.appLabel)
                 Column(Modifier.weight(1f)) {
                     NgText(r.name + if (r.msgCount > 1) " (${r.msgCount})" else "", strong = true, lines = 1)
                     NgText("${r.appLabel} · ${stamp.format(Instant.ofEpochMilli(r.updatedAt).atZone(ZoneId.systemDefault()))}", muted = true, lines = 1)
@@ -133,7 +137,7 @@ private val stamp = DateTimeFormatter.ofPattern("MM-dd HH:mm")
     }
 }
 
-@Composable fun History(g: Guard, apps: List<MonitoredApp>, nav: @Composable () -> Unit, active: Boolean) {
+@Composable fun History(g: Guard, apps: List<MonitoredApp>, active: Boolean) {
     val context = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var term by rememberSaveable { mutableStateOf("") }
@@ -163,7 +167,7 @@ private val stamp = DateTimeFormatter.ofPattern("MM-dd HH:mm")
             filters = !filters
             if (filters && list.canScrollBackward) scope.launch { list.animateScrollToItem(0) }
         }
-    }, bottom = nav, listState = list) {
+    }, listState = list) {
         item { NgTabs(listOf("已确认", "已过期"), tab) { tab = it } }
         item {
             Column {

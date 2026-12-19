@@ -24,16 +24,30 @@ import top.yukonga.miuix.kmp.window.WindowDialog
 @Composable
 fun NgPage(title: String, back: (() -> Unit)? = null, action: @Composable () -> Unit = {},
            bottom: @Composable () -> Unit = {}, listState: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit) {
+    NgPageLayout(title, back, action, bottom) { modifier -> NgList(modifier, listState, content) }
+}
+
+@Composable
+fun NgPageLayout(title: String, back: (() -> Unit)?, action: @Composable () -> Unit,
+                 bottom: @Composable () -> Unit = {}, header: @Composable () -> Unit = {},
+                 content: @Composable (Modifier) -> Unit) {
     val scroll = MiuixScrollBehavior()
     Scaffold(topBar = {
-        TopAppBar(title, scrollBehavior = scroll, navigationIcon = {
-            if (back != null) NgLink("‹ 返回", back)
-        }, actions = { action() })
+        Column {
+            TopAppBar(title, scrollBehavior = scroll, navigationIcon = {
+                if (back != null) NgLink("‹ 返回", back)
+            }, actions = { action() })
+            header()
+        }
     }, bottomBar = bottom) { padding ->
-        LazyColumn(Modifier.fillMaxSize().nestedScroll(scroll.nestedScrollConnection).padding(padding).imePadding(),
-            state = listState, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+        content(Modifier.fillMaxSize().nestedScroll(scroll.nestedScrollConnection).padding(padding).imePadding())
     }
+}
+
+@Composable
+fun NgList(modifier: Modifier, state: LazyListState, content: LazyListScope.() -> Unit) {
+    LazyColumn(modifier, state = state, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
 }
 
 @Composable fun NgNav(tab: Int, select: (Int) -> Unit) {
@@ -60,7 +74,7 @@ fun NgPage(title: String, back: (() -> Unit)? = null, action: @Composable () -> 
 @Composable fun NgSwitch(title: String, checked: Boolean, summary: String? = null, change: (Boolean) -> Unit) =
     SwitchPreference(checked, change, title, summary = summary)
 
-@Composable fun NgCheck(checked: Boolean, click: () -> Unit) = Checkbox(ToggleableState(checked), click)
+@Composable fun NgCheck(checked: Boolean, click: (() -> Unit)?) = Checkbox(ToggleableState(checked), click)
 
 @Composable fun NgText(value: String, modifier: Modifier = Modifier, muted: Boolean = false,
                        strong: Boolean = false, warning: Boolean = false, lines: Int = Int.MAX_VALUE) {
@@ -78,6 +92,11 @@ fun NgPage(title: String, back: (() -> Unit)? = null, action: @Composable () -> 
 @Composable fun NgButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, click: () -> Unit) =
     TextButton(text, click, modifier, enabled, colors = ButtonDefaults.textButtonColors(
         color = MiuixTheme.colorScheme.primary, textColor = MiuixTheme.colorScheme.onPrimary))
+
+@Composable fun NgSearch(label: String, text: String, change: (String) -> Unit) =
+    TextField(text, change, Modifier.fillMaxWidth(), label = label, singleLine = true,
+        leadingIcon = { Icon(Icons.Default.Search, null, Modifier.padding(start = 14.dp).size(22.dp), MiuixTheme.colorScheme.onSurfaceVariantSummary) },
+        trailingIcon = if (text.isEmpty()) null else ({ NgLink("清空") { change("") } }))
 
 @Composable fun NgField(label: String, text: String, change: (String) -> Unit) =
     TextField(text, change, Modifier.fillMaxWidth(), label = label, singleLine = true)

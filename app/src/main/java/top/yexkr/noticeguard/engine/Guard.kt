@@ -39,9 +39,18 @@ class Guard : Application() {
         work.trySend { action() }.getOrThrow()
     }
 
+    fun toggleApp(pkg: String, label: String) = submit {
+        // Read the latest row on the single writer so rapid toggles never overwrite overrides.
+        val current = dao.app(pkg) ?: MonitoredApp(pkg, label)
+        dao.save(current.copy(label = label, enabled = !current.enabled,
+            enabledAt = if (current.enabled) null else System.currentTimeMillis()))
+        settings.step(5, Step.DONE)
+        reconcile()
+    }
+
     suspend fun posted(n: Incoming, reconnect: Boolean = false) {
         val prefs = settings.data.first()
-        val app = dao.app(n.pkg) ?: MonitoredApp(n.pkg, n.label).also { if (!n.test) dao.save(it) }
+        val app = dao.app(n.pkg) ?: MonitoredApp(n.pkg, n.label)
         if (!n.test && (!app.enabled || n.time < (app.enabledAt ?: 0))) return
         val previous = dao.origin(n.key)
         if (previous != null && (previous.posted > n.time || reconnect && previous.posted == n.time)) return

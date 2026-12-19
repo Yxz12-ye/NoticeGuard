@@ -137,7 +137,7 @@ class Access(val context: Context, val prefs: Preferences, apps: List<MonitoredA
 }
 
 @Composable fun Guide(g: Guard, access: Access, apps: List<MonitoredApp>, index: Int, steps: List<Step>,
-                      back: () -> Unit, advance: (Boolean) -> Unit, diagnose: () -> Unit) {
+                      back: () -> Unit, advance: (Boolean) -> Unit, diagnose: () -> Unit, pickApps: () -> Unit) {
     val passed = steps[6] == Step.DONE
 
     var failed by remember { mutableStateOf(false) }
@@ -155,14 +155,18 @@ class Access(val context: Context, val prefs: Preferences, apps: List<MonitoredA
                     NgRow("通知撤回，消息还在", "只旁听你选择的应用，留一份通知副本。打开微信不会自动已读，确认前仍会提醒。数据只存在本机，没有联网权限。")
                     NgHeading("权限清单")
                     NgRow("通知使用权与发送通知", "读取消息、显示待确认数量和提醒")
+                    NgRow("已安装应用列表", "仅在选择白名单时读取，方便搜索应用")
                     NgRow("后台运行与开机恢复", "前台服务、电池优化例外、自启动和唤醒锁")
                     NgRow("闹钟与振动", "按间隔触发提醒，可选择静默")
                 }
             }
             in 1..4 -> item { Column { PermissionStep(g, access, index) } }
             5 -> {
+                item {
+                    val count = apps.count { it.enabled }
+                    NgCard { NgRow("选择要守护的应用", if (count == 0) "从已安装应用中选择，未勾选的应用不会存档" else "已选 $count 个应用", pickApps) }
+                }
                 item { GlobalSettings(g, access.prefs) }
-                whitelist(g, apps, false)
             }
             6 -> item {
                 NgCard {

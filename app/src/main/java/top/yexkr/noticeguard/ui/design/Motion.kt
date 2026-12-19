@@ -2,7 +2,7 @@ package top.yexkr.noticeguard.ui.design
 
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -15,38 +15,49 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Immutable
 data class Screen(val tab: Int, val page: String, val step: Int) {
     val root get() = step < 0 && page.isEmpty()
-    val key get() = when {
-        step >= 0 -> "guide:$step"
-        page.isNotEmpty() -> "page:$page"
-        else -> "tab:$tab"
+
+    fun forwardTo(next: Screen): Boolean = when {
+        page != next.page -> next.page.isNotEmpty()
+        root && next.root -> next.tab > tab
+        next.root -> step > 0 // Completing setup advances; backing out of the welcome page pops.
+        else -> next.step > step
     }
 }
 
 @Composable
-fun NgScreens(screen: Screen, content: @Composable (Screen) -> Unit) {
-    val saved = rememberSaveableStateHolder()
+internal fun <T> NgSlide(target: T, forward: (T, T) -> Boolean, modifier: Modifier = Modifier,
+                         content: @Composable (T) -> Unit) {
     AnimatedContent(
-        targetState = screen,
-        modifier = Modifier.background(MiuixTheme.colorScheme.surface).clipToBounds(),
-        contentKey = { it.key },
-        label = "页面切换",
+        targetState = target,
+        modifier = modifier.background(MiuixTheme.colorScheme.surface).clipToBounds(),
+        label = "页面滑动",
         transitionSpec = {
-            val enter = fadeIn(folmeSpring(damping = 1f, response = 0.24f))
-            val exit = fadeOut(folmeSpring(damping = 1f, response = 0.17f))
-            // Keep the bottom navigation aligned when switching between peers.
-            if (targetState.root && initialState.page.isEmpty()) enter togetherWith exit
-            else {
-                val back = targetState.root || targetState.step < initialState.step
-                val direction = if (back) -1 else 1
-                val incoming = slideInHorizontally(folmeSpring(1f, 0.26f)) { direction * it / 5 }
-                val outgoing = slideOutHorizontally(folmeSpring(1f, 0.22f)) { -direction * it / 9 }
-                (enter + incoming) togetherWith (exit + outgoing)
-            }
+            val sign = if (forward(initialState, targetState)) 1 else -1
+            // Equal travel and timing keep adjacent surfaces touching throughout the slide.
+            slideInHorizontally(folmeSpring(1f, 0.34f)) { sign * it } togetherWith
+                slideOutHorizontally(folmeSpring(1f, 0.34f)) { -sign * it }
         },
-    ) { shown ->
-        // Render the outgoing screen from its own snapshot until its transition completes.
-        if (shown.root) saved.SaveableStateProvider(shown.key) { content(shown) }
-        else content(shown)
+    ) { content(it) }
+}
+
+@Composable
+fun NgScreens(screen: Screen, selecting: Boolean, selectTab: (Int) -> Unit, content: @Composable (Screen) -> Unit) {
+    val saved = rememberSaveableStateHolder()
+    // A tab change only moves the viewport. Entering a detail page moves the whole shell.
+    NgSlide(if (screen.root) screen.copy(tab = 0) else screen, Screen::forwardTo) { level ->
+        when {
+            level.root -> Column {
+                val nav = screen.tab != 0 || !selecting
+                val viewport = Modifier.weight(1f).fillMaxWidth()
+                NgSlide(level.copy(tab = screen.tab), Screen::forwardTo,
+                    if (nav) viewport.consumeWindowInsets(WindowInsets.navigationBars) else viewport) { tab ->
+                    saved.SaveableStateProvider("tab:${tab.tab}") { content(tab) }
+                }
+                if (nav) NgNav(screen.tab, selectTab)
+            }
+            level.page.isEmpty() -> saved.SaveableStateProvider("guide:${level.step}") { content(level) }
+            else -> content(level)
+        }
     }
 }
 
