@@ -58,11 +58,17 @@ class Guard : Application() {
         val previous = dao.origin(n.key)
         if (previous != null && (previous.posted > n.time || reconnect && previous.posted == n.time)) return
         val policy = app.policy ?: Settings.options(prefs).policy
-        val fresh = classify(n, policy, if (n.test) emptyList() else dao.rules().first()) ?: return
-        val old = if (fresh.mergedUnknown) dao.unknown(n.pkg) else previous?.let { dao.record(it.recordId) }
+        val mode = if (n.test) ContactMode.OFF else Settings.contactMode(prefs)
+        val fresh = classify(n, policy, if (n.test) emptyList() else dao.rules().first(), mode) ?: return
+        val old = when {
+            fresh.state == State.EXPIRED -> null
+            fresh.mergedUnknown -> dao.unknown(n.pkg)
+            mode != ContactMode.OFF && fresh.sender != null -> dao.activeContact(n.pkg, fresh.sender)
+            else -> previous?.let { dao.record(it.recordId) }
+        }
         // A retried self-test must traverse the delivery path again, even with the same system key.
         val record = if (n.test && old?.test == true && old.state == State.REMINDING)
-            fresh.copy(id = old.id, notificationId = old.notificationId) else combineRecord(old, fresh)
+            fresh.copy(id = old.id, notificationId = old.notificationId) else combineRecord(old, fresh, mode)
         db.withTransaction {
             val id = if (record.id == 0L) dao.insert(record) else record.id.also { dao.update(record) }
             dao.link(Origin(n.key, id, n.time))

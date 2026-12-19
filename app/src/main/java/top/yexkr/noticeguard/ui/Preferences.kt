@@ -102,7 +102,7 @@ private fun policyText(p: Policy?) = when (p) {
         }
         item { NgCard {
             NgRow("应用白名单", "用开关启用守护，点按应用设置提醒") { open("apps") }
-            NgRow("联系人与规则", "别名、关键词、忽略列表") { open("rules") }
+            NgRow("联系人与规则", "联系人黑白名单、别名、关键词与忽略列表") { open("rules") }
         } }
         item { GlobalSettings(g, access.prefs) }
         item {
@@ -163,15 +163,35 @@ private fun policyText(p: Policy?) = when (p) {
     if (app.sound != null) NgLink("恢复默认铃声") { g.updateApp(app) { copy(sound = null) } }
 }
 
-@Composable fun Rules(g: Guard, apps: List<MonitoredApp>, back: () -> Unit) {
+@Composable private fun ContactFilter(mode: ContactMode, hasContacts: Boolean, change: (ContactMode) -> Unit) {
+    val emptyAllow = mode == ContactMode.ALLOW && !hasContacts
+    val hint = when (mode) {
+        ContactMode.OFF -> "联系人规则只设置别名和关键联系人，不限制谁能提醒。"
+        ContactMode.ALLOW -> if (emptyAllow) "白名单为空，所有应用的新消息都不会提醒。请添加有效的联系人规则。"
+            else "所有已启用的应用都只提醒名单内的联系人。无法识别发送人时不提醒。"
+        ContactMode.BLOCK -> "匹配联系人规则的新消息只存档，不提醒。其他消息按原规则处理。"
+    }
+    NgCard {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            NgText("联系人过滤", strong = true)
+            NgTabs(listOf("不过滤", "白名单", "黑名单"), mode.ordinal) { change(ContactMode.entries[it]) }
+            NgText(hint, muted = !emptyAllow, warning = emptyAllow)
+            if (mode != ContactMode.OFF) NgText("同一应用内，同一联系人的未读消息合并为一条提醒。", muted = true)
+        }
+    }
+}
+
+@Composable fun Rules(g: Guard, apps: List<MonitoredApp>, prefs: Preferences, back: () -> Unit) {
     val rules by remember { g.dao.rules() }.collectAsStateWithLifecycle(emptyList())
+    val mode = Settings.contactMode(prefs)
     val labels = listOf("联系人", "包含关键词", "排除关键词", "忽略应用", "忽略会话")
     var kind by rememberSaveable { mutableStateOf(Kind.CONTACT) }
     var pattern by rememberSaveable { mutableStateOf("") }
     var extra by rememberSaveable { mutableStateOf("") }
     var pkg by rememberSaveable { mutableStateOf<String?>(null) }
     var important by rememberSaveable { mutableStateOf(false) }
-    val enabled = remember(apps) { apps.filter { it.enabled }.map { it.pkg } }
+    val enabled = remember(apps) { apps.filter { it.enabled }.map { it.pkg }.toSet() }
+    val hasContacts = rules.any { it.kind == Kind.CONTACT && (it.pkg == null || it.pkg in enabled) }
     val names = remember(apps) {
         val counts = apps.groupingBy { it.label }.eachCount()
         apps.associate { it.pkg to if (counts[it.label] == 1) it.label else "${it.label}（${it.pkg}）" }
@@ -179,6 +199,9 @@ private fun policyText(p: Policy?) = when (p) {
     fun scopeLabel(key: String?) = if (key == null) "所有已启用应用" else names[key] ?: key
     val available = pkg == null || pkg in enabled
     NgPage("联系人与规则", back) {
+        item { ContactFilter(mode, hasContacts) { next ->
+            g.submit { settings.put(Settings.contactMode, next.name) }
+        } }
         item { NgCard {
             NgChoice("新增规则", kind, Kind.entries.take(3), { labels[it.ordinal] }) { kind = it; extra = "" }
             NgChoice("适用范围", pkg, listOf(null) + enabled, ::scopeLabel) { pkg = it }
@@ -188,14 +211,15 @@ private fun policyText(p: Policy?) = when (p) {
                 NgField(if (kind == Kind.CONTACT) "发送人原名" else "关键词（普通文本）", pattern) { pattern = it }
                 NgField(if (kind == Kind.CONTACT) "显示别名（可选）" else "限发送人原名（可选）", extra) { extra = it }
             }
-            if (kind == Kind.CONTACT) NgSwitch("关键联系人", important,
+            if (kind != Kind.CONTACT) NgRow("排除优先，仅影响新通知", "有包含规则时，范围内至少命中一个包含词才会提醒。其余只存档。")
+            else if (mode != ContactMode.BLOCK) NgSwitch("关键联系人", important,
                 "在「提醒偏好」开启「允许关键联系人穿透」后，此人的消息在免打扰时段也会提醒。") { important = it }
-            else NgRow("排除优先，仅影响新通知", "有包含规则时，范围内至少命中一个包含词才会提醒。其余只存档。")
             NgButton("添加规则", Modifier.fillMaxWidth().padding(16.dp), pattern.isNotBlank() && available) {
                 val contact = kind == Kind.CONTACT
                 val value = extra.trim().ifEmpty { null }
                 val rule = Rule(kind = kind, pattern = pattern.trim(), pkg = pkg,
-                    contact = if (contact) null else value, display = if (contact) value else null, important = contact && important)
+                    contact = if (contact) null else value, display = if (contact) value else null,
+                    important = contact && mode != ContactMode.BLOCK && important)
                 g.submit { dao.add(rule) }
                 pattern = ""; extra = ""; important = false
             }

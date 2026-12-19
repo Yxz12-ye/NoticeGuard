@@ -97,6 +97,53 @@ class PolicyTest {
         assertEquals(State.PENDING, classify(source,Policy.TITLE,listOf(include))!!.state)
         assertNull(classify(n,Policy.TITLE,listOf(Rule(kind = Kind.IGNORE_CONVERSATION, pattern = "群聊"))))
     }
+    @Test fun messageCountersFoldAcrossAppsWithoutMatchingOtherNicknames() {
+        val chat = source.copy(pkg = "example.chat", label = "聊天")
+        val contact = Rule(kind = Kind.CONTACT, pattern = "小周", pkg = chat.pkg, display = "同事", important = true)
+        for (title in listOf("小周(3条新消息)", "小周(3条新消息)(2)", "小周（ 12 条新消息 ） （2）",
+            "小周(还有2个信息)", "[小周]（还有 3 条新消息）", "小周 (99+条消息)")) {
+            val n = chat.copy(title = title, summary = true, text = "时间：下午三点")
+            val r = classify(n, Policy.TITLE, listOf(contact), ContactMode.ALLOW)!!
+            assertEquals(State.PENDING, r.state)
+            assertTrue(r.important)
+            assertEquals("同事", r.name)
+            assertEquals("小周", r.conversation)
+            assertEquals(title, r.title)
+            assertEquals("小周", chat.copy(person = title).sender())
+            assertEquals("小周", chat.copy(group = true, text = "$title：你好").sender())
+            assertEquals("小周", source.copy(title = title).sender())
+            assertEquals(State.EXPIRED, classify(n, Policy.TITLE, listOf(contact), ContactMode.BLOCK)!!.state)
+        }
+        for (other in listOf("小周老师", "小周(2)", "小周(工作)", "小周(还有2个信息)老师")) {
+            assertEquals(other, chat.copy(person = other).sender())
+            assertEquals(State.EXPIRED, classify(chat.copy(title = other), Policy.TITLE, listOf(contact), ContactMode.ALLOW)!!.state)
+        }
+        assertEquals("小周(2)", chat.copy(person = "小周(2)(3条新消息)(2)").sender())
+        assertNull(chat.copy(title = "聊天(还有2条消息)", summary = true).sender())
+        assertNull(chat.copy(title = "小周(3条新消息)(2)", group = true).sender())
+        assertEquals("小周", classify(chat, Policy.TITLE, listOf(contact), ContactMode.ALLOW)!!.sender)
+    }
+
+    @Test fun contactFiltersRespectScopeAndExistingPolicies() {
+        val rule = Rule(kind = Kind.CONTACT, pattern = "小周", pkg = source.pkg, important = true)
+        val other = source.copy(pkg = "com.tencent.mobileqq")
+        val allow = ContactMode.ALLOW
+        val block = ContactMode.BLOCK
+        assertEquals(ContactMode.OFF, Settings.contactMode(androidx.datastore.preferences.core.emptyPreferences()))
+        assertEquals(State.PENDING, classify(source, Policy.TITLE, listOf(rule), allow)!!.state)
+        assertEquals(State.EXPIRED, classify(other, Policy.TITLE, listOf(rule), allow)!!.state)
+        assertEquals(State.PENDING, classify(other, Policy.TITLE, listOf(rule.copy(pkg = null)), allow)!!.state)
+        assertEquals(State.EXPIRED, classify(source, Policy.TITLE, listOf(rule), block)!!.state)
+        assertEquals(State.PENDING, classify(other, Policy.TITLE, listOf(rule), block)!!.state)
+        assertEquals(State.EXPIRED, classify(source, Policy.TITLE, emptyList(), allow)!!.state)
+        assertEquals(State.EXPIRED, classify(unknown, Policy.MERGE, listOf(rule), allow)!!.state)
+        assertEquals(State.PENDING, classify(unknown, Policy.TITLE, listOf(rule), block)!!.state)
+        assertNull(classify(unknown, Policy.DROP, listOf(rule), allow))
+        val exclude = Rule(kind = Kind.EXCLUDE, pattern = "你好")
+        assertEquals(State.EXPIRED, classify(source, Policy.TITLE, listOf(rule, exclude), allow)!!.state)
+        assertNull(classify(source, Policy.TITLE, listOf(rule, Rule(kind = Kind.IGNORE_APP, pattern = source.pkg)), allow))
+    }
+
     @Test fun skippedAndFailedChecksDoNotPass() {
         for (state in Step.entries) {
             assertEquals(Step.SKIPPED, transition(state, skip = true, verified = true))

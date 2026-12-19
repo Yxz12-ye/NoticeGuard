@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.map
+import top.yexkr.noticeguard.engine.ContactMode
 import top.yexkr.noticeguard.engine.Options
 import top.yexkr.noticeguard.engine.Step
 
@@ -17,6 +18,8 @@ class Settings(private val context: Context) {
         val start = intPreferencesKey("start")
         val end = intPreferencesKey("end")
         val pass = booleanPreferencesKey("pass")
+        val contactMode = stringPreferencesKey("contact_mode")
+        fun contactMode(p: Preferences) = ContactMode.entries.firstOrNull { it.name == p[contactMode] } ?: ContactMode.OFF
         val delivery = stringPreferencesKey("delivery")
         private val legacyMode = stringPreferencesKey("mode")
         val mode = stringPreferencesKey("effect")

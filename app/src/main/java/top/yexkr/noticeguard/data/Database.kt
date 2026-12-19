@@ -33,7 +33,7 @@ data class Record(
     val name get() = alias ?: sender ?: title.ifBlank { "未知发送人" }
 }
 
-// Several real notification keys can point to the same unknown-sender aggregate.
+// Different source keys can share an active contact or unknown-sender aggregate.
 @Entity(foreignKeys = [ForeignKey(entity = Record::class, parentColumns = ["id"],
     childColumns = ["recordId"], onDelete = ForeignKey.CASCADE)], indices = [Index("recordId")])
 data class Origin(@PrimaryKey val key: String, val recordId: Long, val posted: Long)
@@ -64,6 +64,8 @@ interface GuardDao {
     @Query("SELECT * FROM Origin WHERE `key`=:key") suspend fun origin(key: String): Origin?
     @Query("SELECT * FROM Record WHERE appPkg=:pkg AND mergedUnknown=1 AND $ACTIVE LIMIT 1")
     suspend fun unknown(pkg: String): Record?
+    @Query("SELECT * FROM Record WHERE appPkg=:pkg AND sender=:sender AND test=0 AND $ACTIVE ORDER BY updatedAt DESC, id DESC LIMIT 1")
+    suspend fun activeContact(pkg: String, sender: String): Record?
     @Insert suspend fun insert(record: Record): Long
     @Update suspend fun update(record: Record)
     @Upsert suspend fun link(origin: Origin)

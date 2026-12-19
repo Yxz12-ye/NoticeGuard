@@ -4,6 +4,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -14,6 +15,57 @@ import top.yexkr.noticeguard.engine.*
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ArchiveTest {
+    @Before fun resetContactFilter() = runBlocking {
+        // The preferences delegate outlives an individual Robolectric application.
+        val g = InstrumentationRegistry.getInstrumentation().targetContext.guard
+        g.settings.put(Settings.contactMode, ContactMode.OFF.name)
+    }
+
+    @Test fun contactQueueFollowsSenderAcrossKeysUntilRead() = runBlocking {
+        val g = InstrumentationRegistry.getInstrumentation().targetContext.guard
+        val app = MonitoredApp("com.tencent.mobileqq", "QQ", true)
+        val time = System.currentTimeMillis()
+        val first = Incoming(app.pkg, app.label, "first", time, "小周", "你好")
+        g.dao.save(app)
+        g.settings.put(Settings.quiet, false)
+        g.settings.put(Settings.contactMode, ContactMode.ALLOW.name)
+        g.dao.add(Rule(kind = Kind.CONTACT, pattern = "小周", pkg = app.pkg))
+        g.posted(first.copy(key = "ignored", title = "小周老师"))
+        assertTrue(g.dao.active().isEmpty())
+        assertEquals(State.EXPIRED, g.dao.record(g.dao.origin("ignored")!!.recordId)!!.state)
+        g.posted(first)
+        val original = g.dao.active().single()
+        val second = first.copy(key = "second", title = "小周(2条新消息)(2)", text = "在吗", time = time + 10)
+        g.posted(second)
+        g.posted(second, reconnect = true)
+        val combined = g.dao.active().single()
+        assertEquals(original.id, combined.id)
+        assertEquals(original.nextRemindAt, combined.nextRemindAt)
+        assertEquals(2, combined.msgCount)
+        assertEquals("你好\n在吗", combined.body)
+        assertEquals(original.id, g.dao.origin(second.key)!!.recordId)
+        g.removed(app.pkg, first.key, time, 1)
+        assertTrue(g.dao.active().isEmpty())
+        g.posted(first.copy(time = time + 20))
+        assertNotEquals(original.id, g.dao.active().single().id)
+
+        g.settings.put(Settings.contactMode, ContactMode.BLOCK.name)
+        g.posted(second.copy(time = time + 30))
+        assertEquals(1, g.dao.active().single().msgCount)
+        g.posted(first.copy(title = "小李", time = time + 40))
+        g.posted(second.copy(title = "小李(还有3条消息)", time = time + 50))
+        assertEquals(mapOf("小周" to 1, "小李" to 2), g.dao.active().associate { it.sender to it.msgCount })
+
+        val other = MonitoredApp("example.chat", "聊天", true)
+        g.dao.save(other)
+        g.dao.add(Rule(kind = Kind.CONTACT, pattern = "小周", pkg = other.pkg))
+        g.settings.put(Settings.contactMode, ContactMode.ALLOW.name)
+        g.posted(first.copy(pkg = other.pkg, label = other.label, key = "plain"))
+        g.posted(second.copy(pkg = other.pkg, label = other.label, key = "counted"))
+        assertEquals(2, g.dao.active().single { it.appPkg == other.pkg }.msgCount)
+        assertEquals(2, g.dao.active().count { it.sender == "小周" })
+    }
+
     @Test fun withdrawalTickAndAcknowledgement() = runBlocking {
         val g = InstrumentationRegistry.getInstrumentation().targetContext.guard
         val pkg = "example.app"

@@ -70,37 +70,72 @@ data class Incoming(
     val test: Boolean = false,
 )
 
-private val prefix = Regex("^([^:：\\n]{1,40})[:：]\\s*(.+)")
-fun Incoming.sender(): String? = person?.takeIf { it.isNotBlank() }
-    ?: prefix.find(text)?.groupValues?.get(1)?.trim()?.takeIf { group || pkg in chatApps }
-    ?: title.takeIf { !group && !summary && pkg in chatApps && it.isNotBlank() && it != label }
+enum class ContactMode { OFF, ALLOW, BLOCK }
 
 val chatApps = setOf("com.tencent.mm", "com.tencent.mobileqq")
+private val prefix = Regex("^([^:：\\n]{1,40})[:：]\\s*(.+)")
+// A numeric suffix like (2) is part of the counter only after an explicit message count.
+private val messageCount = Regex(
+    """[(（]\s*(?:还有\s*)?[0-9]+\+?\s*[个条]\s*新?(?:消息|信息)\s*[)）](?:\s*[(（]\s*[0-9]+\s*[)）])?$"""
+)
 
-fun classify(n: Incoming, policy: Policy, rules: List<Rule>): Record? {
-    val sender = n.sender()
+private fun String.withoutMessageCount(): String {
+    val match = messageCount.find(this) ?: return this
+    return take(match.range.first).trimEnd().removeSurrounding("[", "]").trim()
+}
+
+fun Incoming.sender(): String? {
+    person?.trim()?.withoutMessageCount()?.takeIf { it.isNotEmpty() }?.let { return it }
+    val rawTitle = title.trim()
+    val titleName = rawTitle.withoutMessageCount().takeIf { !group && it.isNotEmpty() && it != label }
+    if (titleName != null && titleName != rawTitle) return titleName
+    prefix.find(text)?.groupValues?.get(1)?.trim()?.let { raw ->
+        val name = raw.withoutMessageCount()
+        if (name.isNotEmpty() && (group || pkg in chatApps || name != raw)) return name
+    }
+    return titleName?.takeIf { !summary && pkg in chatApps }
+}
+
+fun classify(n: Incoming, policy: Policy, rules: List<Rule>, mode: ContactMode = ContactMode.OFF): Record? {
+    val appRules = rules.filter { it.pkg == null || it.pkg == n.pkg }
+    // Some apps expose only a plain title on the first message and add the count later.
+    val sender = n.sender() ?: n.title.trim().takeIf { title ->
+        mode != ContactMode.OFF && !n.group && !n.summary && title.isNotEmpty() && title != n.label &&
+            appRules.any { it.kind == Kind.CONTACT && it.pattern == title }
+    }
     if (sender == null && policy == Policy.DROP) return null
     val merge = sender == null && policy == Policy.MERGE
     val conversation = if (merge) "unknown:" else n.conversation ?: n.title.ifBlank { n.key }
-    val scoped = rules.filter { (it.pkg == null || it.pkg == n.pkg) && (it.contact == null || it.contact == sender) }
-    if (scoped.any { it.kind == Kind.IGNORE_APP || it.kind == Kind.IGNORE_CONVERSATION && it.pattern == conversation }) return null
+    val conversationKey = conversation.trim().withoutMessageCount().ifEmpty { conversation }
+    val scoped = appRules.filter { it.contact == null || it.contact == sender }
+    if (scoped.any { it.kind == Kind.IGNORE_APP || it.kind == Kind.IGNORE_CONVERSATION && it.pattern == conversationKey }) return null
     val contacts = scoped.filter { it.kind == Kind.CONTACT && it.pattern == sender }
-    val alias = contacts.firstOrNull { it.pkg != null } ?: contacts.firstOrNull()
+    val contact = contacts.firstOrNull { it.pkg != null } ?: contacts.firstOrNull()
     val content = listOf(n.title, n.text, n.bigText).joinToString("\n")
     val includes = scoped.filter { it.kind == Kind.INCLUDE }
-    val archive = (sender == null && policy == Policy.ARCHIVE) ||
+    val filtered = when (mode) {
+        ContactMode.OFF -> false
+        ContactMode.ALLOW -> contact == null
+        ContactMode.BLOCK -> contact != null
+    }
+    val archive = filtered || (sender == null && policy == Policy.ARCHIVE) ||
         scoped.any { it.kind == Kind.EXCLUDE && content.contains(it.pattern, true) } ||
         (includes.isNotEmpty() && includes.none { content.contains(it.pattern, true) })
-    return Record(appPkg = n.pkg, appLabel = n.label, notifyKey = n.key, conversation = conversation,
-        sender = sender, alias = alias?.display, isGroup = n.group, isSummary = n.summary,
+    return Record(appPkg = n.pkg, appLabel = n.label, notifyKey = n.key, conversation = conversationKey,
+        sender = sender, alias = contact?.display, isGroup = n.group, isSummary = n.summary,
         title = if (merge) "未知发送人" else n.title, text = n.text, bigText = n.bigText,
         body = n.bigText.ifBlank { n.text }, postAt = n.time, mergedUnknown = merge,
-        state = if (archive) State.EXPIRED else State.PENDING, important = alias?.important == true, test = n.test)
+        state = if (archive) State.EXPIRED else State.PENDING, important = contact?.important == true, test = n.test)
 }
 
-fun combineRecord(old: Record?, fresh: Record): Record {
-    if (old == null || old.appPkg != fresh.appPkg || old.state in listOf(State.ACKED, State.EXPIRED) || fresh.state == State.EXPIRED ||
-        old.mergedUnknown != fresh.mergedUnknown || (!fresh.mergedUnknown && old.notifyKey != fresh.notifyKey)) return fresh
+fun combineRecord(old: Record?, fresh: Record, mode: ContactMode = ContactMode.OFF): Record {
+    if (old == null || old.appPkg != fresh.appPkg || old.state in listOf(State.ACKED, State.EXPIRED) || fresh.state == State.EXPIRED) return fresh
+    val sameTarget = when {
+        old.mergedUnknown || fresh.mergedUnknown -> old.mergedUnknown && fresh.mergedUnknown
+        mode != ContactMode.OFF && (old.sender != null || fresh.sender != null) -> old.sender == fresh.sender
+        else -> old.notifyKey == fresh.notifyKey
+    }
+    if (!sameTarget) return fresh
     return fresh.copy(id = old.id, postAt = old.postAt, msgCount = old.msgCount + 1,
         body = (old.body + "\n" + fresh.body).takeLast(65536), lastRemindAt = old.lastRemindAt,
         notificationId = old.notificationId, remindCount = old.remindCount,
