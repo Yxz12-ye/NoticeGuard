@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -23,6 +24,7 @@ import top.yexkr.noticeguard.BuildConfig
 import top.yexkr.noticeguard.data.*
 import top.yexkr.noticeguard.engine.*
 import top.yexkr.noticeguard.ui.design.*
+import top.yukonga.miuix.kmp.window.WindowDialog
 import java.text.DateFormat
 import java.util.Date
 
@@ -47,10 +49,10 @@ internal fun modeText(m: Mode?) = when (m) {
 }
 
 private fun policyText(p: Policy?) = when (p) {
-    Policy.TITLE -> "A · 用标题或群名，不匹配联系人"
-    Policy.MERGE -> "B · 每个应用合并为一条未知发送人"
-    Policy.ARCHIVE -> "C · 仅存档，不提醒"
-    Policy.DROP -> "D · 不存档"
+    Policy.TITLE -> "用标题或群名，不匹配联系人"
+    Policy.MERGE -> "每个应用合并为一条未知发送人"
+    Policy.ARCHIVE -> "仅存档，不提醒"
+    Policy.DROP -> "不存档"
     null -> "跟随全局"
 }
 
@@ -166,43 +168,70 @@ private fun policyText(p: Policy?) = when (p) {
 @Composable fun Rules(g: Guard, apps: List<MonitoredApp>, back: () -> Unit) {
     val rules by remember { g.dao.rules() }.collectAsStateWithLifecycle(emptyList())
     val labels = listOf("包含关键词", "排除关键词", "忽略应用", "忽略会话")
-    var kind by rememberSaveable { mutableStateOf(Kind.INCLUDE) }
-    var pattern by rememberSaveable { mutableStateOf("") }
-    var sender by rememberSaveable { mutableStateOf("") }
-    var pkg by rememberSaveable { mutableStateOf<String?>(null) }
+    var addOpen by rememberSaveable { mutableStateOf(false) }
     val enabled = remember(apps) { apps.filter { it.enabled }.map { it.pkg } }
     val names = remember(apps) {
         val counts = apps.groupingBy { it.label }.eachCount()
         apps.associate { it.pkg to if (counts[it.label] == 1) it.label else "${it.label}（${it.pkg}）" }
     }
     fun scopeLabel(key: String?) = if (key == null) "所有已启用应用" else names[key] ?: key
-    val available = pkg == null || pkg in enabled
-    NgPage("关键词与忽略列表", back) {
-        item { NgCard {
-            NgChoice("新增规则", kind, listOf(Kind.INCLUDE, Kind.EXCLUDE), { labels[it.ordinal] }) { kind = it }
-            NgChoice("适用范围", pkg, listOf(null) + enabled, ::scopeLabel) { pkg = it }
-            if (!available) NgRow("该应用未启用，请重新选择适用范围")
-            else if (enabled.isEmpty()) NgRow("在「应用白名单」启用应用后，可为单个应用添加规则")
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                NgField("关键词（普通文本）", pattern) { pattern = it }
-                NgField("限发送人原名（可选）", sender) { sender = it }
-            }
-            NgRow("排除优先，仅影响新通知", "有包含规则时，范围内至少命中一个包含词才会提醒。其余只存档。")
-            NgButton("添加规则", Modifier.fillMaxWidth().padding(16.dp), pattern.isNotBlank() && available) {
-                val rule = Rule(kind = kind, pattern = pattern.trim(), pkg = pkg, contact = sender.trim().ifEmpty { null })
-                g.submit { dao.add(rule) }
-                pattern = ""; sender = ""
-            }
-        } }
+    NgPage("关键词与忽略列表", back, action = { NgLink("＋") { addOpen = true } }) {
         val (ignored, keywords) = rules.partition { it.kind == Kind.IGNORE_APP || it.kind == Kind.IGNORE_CONVERSATION }
-        for ((heading, entries) in listOf("关键词" to keywords, "忽略列表" to ignored)) {
-            if (entries.isEmpty()) continue
-            item { NgHeading(heading) }
-            items(entries, key = { it.id }) { rule -> NgCard {
-                val title = if (rule.kind == Kind.IGNORE_APP) "忽略应用" else "${labels[rule.kind.ordinal]} · ${rule.pattern}"
-                NgRow(title, listOfNotNull(scopeLabel(rule.pkg), rule.contact).joinToString(" · "))
-                NgLink("删除规则") { g.submit { dao.delete(rule) } }
-            } }
+        item { NgHeading("关键词") }
+        if (keywords.isEmpty()) item { NgCard { NgRow("还没有关键词规则", "点击右上角加号添加包含或排除规则") } }
+        else items(keywords, key = { it.id }) { rule ->
+            RuleRow(rule, labels, ::scopeLabel) { g.submit { dao.delete(rule) } }
+        }
+        item { NgHeading("忽略列表") }
+        if (ignored.isEmpty()) item { NgCard { NgRow("还没有忽略项", "从消息详情中可以忽略应用或会话") } }
+        else items(ignored, key = { it.id }) { rule ->
+            RuleRow(rule, labels, ::scopeLabel) { g.submit { dao.delete(rule) } }
+        }
+    }
+    if (addOpen) RuleEditorDialog(g, enabled, ::scopeLabel) { addOpen = false }
+}
+
+@Composable
+private fun RuleRow(rule: Rule, labels: List<String>, scopeLabel: (String?) -> String, delete: () -> Unit) {
+    val title = if (rule.kind == Kind.IGNORE_APP) "忽略应用" else "${labels[rule.kind.ordinal]} · ${rule.pattern}"
+    val summary = listOfNotNull(scopeLabel(rule.pkg), rule.contact).joinToString(" · ")
+    NgCard {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                NgText(title, strong = true, lines = 1)
+                NgText(summary, muted = true, lines = 1)
+            }
+            NgLink("删除", delete)
+        }
+    }
+}
+
+@Composable
+private fun RuleEditorDialog(g: Guard, enabled: List<String>, scopeLabel: (String?) -> String, dismiss: () -> Unit) {
+    val labels = listOf("包含关键词", "排除关键词")
+    var kind by rememberSaveable { mutableStateOf(Kind.INCLUDE) }
+    var pattern by rememberSaveable { mutableStateOf("") }
+    var sender by rememberSaveable { mutableStateOf("") }
+    var pkg by rememberSaveable { mutableStateOf<String?>(null) }
+    val available = pkg == null || pkg in enabled
+    WindowDialog(show = true, title = "添加规则", onDismissRequest = dismiss) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            NgChoice("规则类型", kind, listOf(Kind.INCLUDE, Kind.EXCLUDE), { labels[it.ordinal] }) { kind = it }
+            NgChoice("适用范围", pkg, listOf(null) + enabled, scopeLabel) { pkg = it }
+            if (enabled.isEmpty()) NgText("当前没有已启用应用，这条规则将适用于之后启用的应用。", muted = true, lines = 1)
+            else if (!available) NgText("该应用未启用，请重新选择适用范围。", warning = true, lines = 1)
+            NgField("关键词（普通文本）", pattern) { pattern = it }
+            NgField("限发送人原名（可选）", sender) { sender = it }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.weight(1f))
+                NgLink("取消", dismiss)
+                NgButton("添加", enabled = pattern.isNotBlank() && available) {
+                    val rule = Rule(kind = kind, pattern = pattern.trim(), pkg = pkg, contact = sender.trim().ifEmpty { null })
+                    g.submit { dao.add(rule) }
+                    dismiss()
+                }
+            }
         }
     }
 }
